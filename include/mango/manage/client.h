@@ -337,6 +337,7 @@ uint32_t client_set_size(Client *c, uint32_t width, uint32_t height,
 						 bool force_configure);
 void client_set_minimized(Client *c, bool minimize_window);
 void client_set_maximized(Client *c, bool maximized);
+void clear_other_fullscreen_on_tag(Client *c);
 void client_set_tiled(Client *c, uint32_t edges);
 void client_sync_tiled_hint(Client *c);
 

@@ -3250,7 +3250,26 @@ void client_active(Client *c) {
 
 	target = get_tags_first_tag(c->tags);
 	client_view_on_monitor(&(Arg){.ui = target}, true, c->mon, true);
+	clear_other_fullscreen_on_tag(c);
 	client_focus(c, 1);
+}
+
+/* Activating a window (dock/taskbar, foreign-toplevel) un-maximizes and
+ * un-fullscreens any other window shown on the same tag, so the picked
+ * window is not left hidden behind it. */
+void clear_other_fullscreen_on_tag(Client *c) {
+	Client *fc = NULL;
+
+	if (!c || !c->mon || c->mon->isoverview)
+		return;
+
+	wl_list_for_each(fc, &server.clients, link) {
+		if (fc == c || fc->iskilling || fc->mon != c->mon ||
+			!VISIBLEON(fc, c->mon))
+			continue;
+		if (fc->isfullscreen || fc->ismaximizescreen)
+			clear_fullscreen_flag(fc);
+	}
 }
 
 void client_view_on_monitor(const Arg *arg, bool want_animation, Monitor *m,

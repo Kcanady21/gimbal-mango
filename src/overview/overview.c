@@ -411,6 +411,10 @@ void overview_restore(Client *c, const Arg *arg) {
 			client_pending_fullscreen_state(c, 0);
 			client_pending_maximized_state(c, 0);
 			client_set_fullscreen(c, false, false);
+			/* Also tell the app it is no longer maximized, or its title bar
+			 * keeps showing "restore" and the next maximize click is lost. */
+			if (!c->force_fakemaximize)
+				client_set_maximized(c, false);
 		}
 	} else {
 		if (c->is_restoring_from_ov) {
