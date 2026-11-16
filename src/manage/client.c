@@ -3267,7 +3267,26 @@ void client_active(Client *c) {
 
 	target = get_tags_first_tag(c->tags);
 	client_view_on_monitor(&(Arg){.ui = target}, true, c->mon, true);
+	clear_other_fullscreen_on_tag(c);
 	client_focus(c, 1);
+}
+
+/* Activating a window (dock/taskbar, foreign-toplevel) un-maximizes and
+ * un-fullscreens any other window shown on the same tag, so the picked
+ * window is not left hidden behind it. */
+void clear_other_fullscreen_on_tag(Client *c) {
+	Client *fc = NULL;
+
+	if (!c || !c->mon || c->mon->isoverview)
+		return;
+
+	wl_list_for_each(fc, &server.clients, link) {
+		if (fc == c || fc->iskilling || fc->mon != c->mon ||
+			!VISIBLEON(fc, c->mon))
+			continue;
+		if (fc->isfullscreen || fc->ismaximizescreen)
+			clear_fullscreen_flag(fc);
+	}
 }
 
 void client_view_on_monitor(const Arg *arg, bool want_animation, Monitor *m,
@@ -3849,6 +3868,15 @@ void clear_fullscreen_and_maximize_screen_state(Client *c) {
 	if (c->ismaximizescreen) {
 		client_set_maximize_screen(c, 0, false);
 	}
+}
+
+/* Gimbal: upstream 0.19.17 replaced clear_fullscreen_flag() with
+ * clear_fullscreen_and_maximize_screen_state(), which no longer rearranges.
+ * Activation still needs the rearrange. */
+void clear_fullscreen_flag(Client *c) {
+	clear_fullscreen_and_maximize_screen_state(c);
+	if (c->mon)
+		arrange(c->mon, false, false);
 }
 
 void client_pending_fullscreen_state(Client *c, int32_t isfullscreen) {
