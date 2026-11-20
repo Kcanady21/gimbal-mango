@@ -2165,6 +2165,8 @@ void handle_new_xdg_toplevel(struct wl_listener *listener, void *data) {
 		   handle_client_request_maximize);
 	LISTEN(&toplevel->events.request_minimize, &c->minimize,
 		   handle_client_request_minimize);
+	LISTEN(&toplevel->events.request_show_window_menu, &c->show_menu,
+		   handle_client_show_window_menu);
 	LISTEN(&toplevel->events.set_title, &c->set_title, handle_client_set_title);
 }
 
@@ -2838,6 +2840,8 @@ void handle_client_destroy(struct wl_listener *listener, void *data) {
 	wl_list_remove(&c->fullscreen.link);
 	wl_list_remove(&c->maximize.link);
 	wl_list_remove(&c->minimize.link);
+	if (c->type == XDGShell)
+		wl_list_remove(&c->show_menu.link);
 #ifdef XWAYLAND
 	if (c->type != XDGShell) {
 		wl_list_remove(&c->activate.link);
@@ -2896,6 +2900,18 @@ void handle_client_request_maximize(struct wl_listener *listener, void *data) {
 	} else {
 		client_set_maximize_screen(c, 0, true);
 	}
+}
+
+/* Right-click on a client-drawn title bar: focus the window and show a
+ * Close/Maximize/Minimize menu via an external helper. */
+void handle_client_show_window_menu(struct wl_listener *listener, void *data) {
+	Client *c = wl_container_of(listener, c, show_menu);
+
+	if (!c || !c->mon || c->iskilling || client_is_parked(c))
+		return;
+
+	client_focus(c, 1);
+	spawn_shell(&(Arg){.v = "mango-window-menu"});
 }
 
 void handle_client_request_minimize(struct wl_listener *listener, void *data) {
