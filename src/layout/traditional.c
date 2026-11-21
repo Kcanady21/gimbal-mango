@@ -122,7 +122,8 @@ static void traditional_clamp_to_monitor(Monitor *m, struct wlr_box *box) {
 /* Zone under a layout-relative point. Hot zones are measured against the
  * whole monitor, so throwing the pointer at the screen edge works even with
  * a bar there; corners are checked before the edge strips. The bottom edge
- * is deliberately not a zone. */
+ * snaps into the bottom quadrants: its left half to BL, its right half to BR.
+ */
 int32_t traditional_zone_at(Monitor *m, double x, double y) {
 	if (!m || x < m->m.x || y < m->m.y || x >= m->m.x + m->m.width ||
 		y >= m->m.y + m->m.height)
@@ -152,6 +153,10 @@ int32_t traditional_zone_at(Monitor *m, double x, double y) {
 		return TRAD_RIGHT;
 	if (ry < edge)
 		return TRAD_MAX;
+	/* Bottom edge: its left half snaps to the bottom-left quadrant, its
+	 * right half to the bottom-right. */
+	if (ry >= h - edge)
+		return rx < w / 2 ? TRAD_BL : TRAD_BR;
 	return TRAD_NONE;
 }
 
