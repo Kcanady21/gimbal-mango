@@ -8,6 +8,7 @@
 #include "mango/dispatch/bind.h"
 #include "mango/draw/text-node.h"
 #include "mango/manage/client.h"
+#include "mango/layout/traditional.h"
 #include "mango/manage/monitor.h"
 #include <scenefx/types/wlr_scene.h>
 #include <wlr/types/wlr_cursor.h>
@@ -32,6 +33,8 @@ static struct {
 	int32_t x, y, w, h; /* layout coordinates */
 	int32_t row_h;
 	int hover;
+	int items[WM_COUNT]; /* visible item ids, in display order */
+	int n_items;
 } wm = {.hover = -1};
 
 static void set_rect(struct wlr_scene_rect *rect, const float color[4],
@@ -47,12 +50,13 @@ static void set_rect(struct wlr_scene_rect *rect, const float color[4],
 
 static void apply_hover(void) {
 	static const float clear[4] = {0, 0, 0, 0};
-	for (int i = 0; i < WM_COUNT; i++) {
+	for (int i = 0; i < wm.n_items; i++) {
 		bool on = i == wm.hover;
-		set_rect(wm.row[i], on ? config.tabbardata.focus_bg_color : clear,
-				 WM_ITEM_RADIUS, WM_PAD, WM_PAD + i * wm.row_h,
-				 wm.w - 2 * WM_PAD, wm.row_h);
-		mango_jump_label_node_set_focus(wm.label[i], on);
+		set_rect(wm.row[wm.items[i]], on ? config.tabbardata.focus_bg_color
+										 : clear,
+				 WM_ITEM_RADIUS, WM_PAD, WM_PAD + i * wm.row_h, wm.w - 2 * WM_PAD,
+				 wm.row_h);
+		mango_jump_label_node_set_focus(wm.label[wm.items[i]], on);
 	}
 }
 
@@ -69,6 +73,7 @@ void window_menu_close(void) {
 	wm.tree = NULL;
 	wm.c = NULL;
 	wm.hover = -1;
+	wm.n_items = 0;
 }
 
 void window_menu_client_gone(Client *c) {
@@ -90,8 +95,21 @@ void window_menu_open(Client *c, double lx, double ly) {
 		[WM_CLOSE] = "Close",
 		[WM_MAXIMIZE] = c->ismaximizescreen ? "Restore" : "Maximize",
 		[WM_MINIMIZE] = "Minimize",
-		[WM_FLOAT] = c->isfloating ? "Tile" : "Float",
+		[WM_FLOAT] = c->trad_zone != TRAD_NONE
+						 ? "Unsnap"
+						 : (c->isfloating ? "Tile" : "Float"),
 	};
+
+	/* In `traditional` an ordinary floating window can neither float nor
+	 * tile: hide the item. A snapped window gets the Unsnap entry above. */
+	bool trad = traditional_is_active(c->mon);
+	bool hide_float = trad && c->isfloating && c->trad_zone == TRAD_NONE &&
+					  !c->ismaximizescreen && !c->isfullscreen;
+	wm.items[0] = WM_CLOSE;
+	wm.items[1] = WM_MAXIMIZE;
+	wm.items[2] = WM_MINIMIZE;
+	wm.items[3] = WM_FLOAT;
+	wm.n_items = hide_float ? 3 : WM_COUNT;
 
 	wm.c = c;
 	wm.tree = wlr_scene_tree_create(server.layers[LyrSpecialOverlay]);
@@ -112,19 +130,20 @@ void window_menu_open(Client *c, double lx, double ly) {
 
 	int32_t text_w = 0;
 	wm.row_h = 0;
-	for (int i = 0; i < WM_COUNT; i++) {
-		wm.row[i] = wlr_scene_rect_create(wm.tree, 1, 1, (float[4]){0});
-		wm.label[i] = mango_jump_label_node_create(wm.tree, d);
-		mango_jump_label_node_update(wm.label[i], text[i], scale);
-		text_w = MANGO_MAX(text_w, wm.label[i]->logical_width);
-		wm.row_h = MANGO_MAX(wm.row_h, wm.label[i]->logical_height);
+	for (int i = 0; i < wm.n_items; i++) {
+		int item = wm.items[i];
+		wm.row[item] = wlr_scene_rect_create(wm.tree, 1, 1, (float[4]){0});
+		wm.label[item] = mango_jump_label_node_create(wm.tree, d);
+		mango_jump_label_node_update(wm.label[item], text[item], scale);
+		text_w = MANGO_MAX(text_w, wm.label[item]->logical_width);
+		wm.row_h = MANGO_MAX(wm.row_h, wm.label[item]->logical_height);
 	}
-	for (int i = 0; i < WM_COUNT; i++)
-		wlr_scene_node_set_position(&wm.label[i]->scene->node, WM_PAD,
-									WM_PAD + i * wm.row_h);
+	for (int i = 0; i < wm.n_items; i++)
+		wlr_scene_node_set_position(&wm.label[wm.items[i]]->scene->node,
+									WM_PAD, WM_PAD + i * wm.row_h);
 
 	wm.w = MANGO_MAX(text_w, WM_MIN_WIDTH) + 2 * WM_PAD;
-	wm.h = WM_COUNT * wm.row_h + 2 * WM_PAD;
+	wm.h = wm.n_items * wm.row_h + 2 * WM_PAD;
 
 	float bg[4];
 	memcpy(bg, config.tabbardata.bg_color, sizeof(bg));
@@ -154,7 +173,7 @@ static int item_at(double lx, double ly) {
 	if (x < 0 || x >= wm.w || y < 0)
 		return -1;
 	int i = (int)(y / wm.row_h);
-	return i < WM_COUNT ? i : -1;
+	return i < wm.n_items ? wm.items[i] : -1;
 }
 
 static bool inside(double lx, double ly) {
@@ -221,11 +240,11 @@ bool window_menu_handle_key(uint32_t sym) {
 		window_menu_close();
 		return true;
 	case XKB_KEY_Up:
-		wm.hover = wm.hover <= 0 ? WM_COUNT - 1 : wm.hover - 1;
+		wm.hover = wm.hover <= 0 ? wm.n_items - 1 : wm.hover - 1;
 		apply_hover();
 		return true;
 	case XKB_KEY_Down:
-		wm.hover = wm.hover < 0 || wm.hover >= WM_COUNT - 1 ? 0 : wm.hover + 1;
+		wm.hover = wm.hover < 0 || wm.hover >= wm.n_items - 1 ? 0 : wm.hover + 1;
 		apply_hover();
 		return true;
 	case XKB_KEY_Return:
