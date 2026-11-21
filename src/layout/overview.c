@@ -1,4 +1,5 @@
 #include "mango/layout/overview.h"
+#include "mango/animation/client.h"
 #include "mango/common/server.h"
 #include "mango/config/parse.h"
 #include "mango/manage/client.h"
@@ -6,10 +7,15 @@
 #include "mango/overview/overview.h"
 #include <math.h>
 #include <stdbool.h>
+#include <wlr/types/wlr_compositor.h>
 
 int compare_layout_items(const void *a, const void *b) {
-	float area_a = ((const OvLayoutItem *)a)->area;
-	float area_b = ((const OvLayoutItem *)b)->area;
+	const OvLayoutItem *ia = a, *ib = b;
+	/* Normal windows first (each group by area); minimized cards follow. */
+	if (ia->minimized != ib->minimized)
+		return ia->minimized ? 1 : -1;
+	float area_a = ia->area;
+	float area_b = ib->area;
 	if (area_a < area_b)
 		return 1;
 	if (area_a > area_b)
@@ -20,8 +26,8 @@ int compare_layout_items(const void *a, const void *b) {
 void begin_jump_mode(Monitor *m) { m->is_jump_mode = 1; }
 
 bool try_place(OvPlacedRect *placed, int placed_cnt, float w, float h,
-			   float gap, float avail_w, float avail_h, OvPlacedRect *out,
-			   OvPoint *cands, OvPoint *feas) {
+			   float gap, float avail_w, float avail_h, float min_y,
+			   OvPlacedRect *out, OvPoint *cands, OvPoint *feas) {
 	int cand_cnt = 0;
 	cands[cand_cnt++] = (OvPoint){0.0f, 0.0f};
 
@@ -52,7 +58,8 @@ bool try_place(OvPlacedRect *placed, int placed_cnt, float w, float h,
 		float cx = cands[i].x;
 		float cy = cands[i].y;
 
-		if (cx < 0 || cy < 0 || cx + w > avail_w || cy + h > avail_h)
+		if (cx < 0 || cy < min_y - 0.5f || cx + w > avail_w ||
+			cy + h > avail_h)
 			continue;
 
 		bool overlap = false;
@@ -214,11 +221,46 @@ static void center_placed_rows(OvPlacedRect *placed, int n, float gap) {
 	free(row_order);
 }
 
+/* Where the minimized cards start: below the lowest normal card, plus the
+ * gap. */
+static float placed_bottom(const OvPlacedRect *placed, int n, float gap) {
+	float bottom = 0.0f;
+	for (int i = 0; i < n; i++) {
+		float e = placed[i].y + placed[i].h + gap;
+		if (e > bottom)
+			bottom = e;
+	}
+	return bottom;
+}
+
+/* Places one card. Minimized windows are not laid out by the tiling path,
+ * so their card geometry is set directly. */
+static void overview_place(Client *c, struct wlr_box box) {
+	if (!c)
+		return;
+	if (!c->isminimized) {
+		client_tile_resize(c, box, 0);
+		return;
+	}
+	if (client_surface(c) && client_surface(c)->mapped) {
+		resize(c, box, (ResizeOpts){.interact = 0});
+	} else {
+		c->geom = box;
+		c->animation.current = box;
+		overview_layout_card(c);
+	}
+}
+
 void overview_scale(Monitor *m) {
 	int32_t target_gappo = config.overviewgappo;
 	int32_t target_gappi = config.overviewgappi;
 
-	int orig_n = m->visible_clients;
+	int orig_n = 0;
+	Client *c;
+	wl_list_for_each(c, &server.clients, link) {
+		if (overview_client_shown(c, m))
+			orig_n++;
+	}
 	if (orig_n == 0)
 		return;
 
@@ -227,23 +269,21 @@ void overview_scale(Monitor *m) {
 		return;
 
 	int n = 0;
-	Client *c;
 	wl_list_for_each(c, &server.clients, link) {
-		if (c->mon != m)
+		if (!overview_client_shown(c, m))
 			continue;
-		if (VISIBLEON(c, m) && !c->isunglobal && !client_is_x11_popup(c)) {
-			items[n].c = c;
-			float w = c->overview_backup_geom.width;
-			float h = c->overview_backup_geom.height;
-			if (w <= 0 || h <= 0) {
-				w = 100.0f;
-				h = 100.0f;
-			}
-			items[n].orig_w = w;
-			items[n].orig_h = h;
-			items[n].area = w * h;
-			n++;
+		items[n].c = c;
+		float w = c->overview_backup_geom.width;
+		float h = c->overview_backup_geom.height;
+		if (w <= 0 || h <= 0) {
+			w = 100.0f;
+			h = 100.0f;
 		}
+		items[n].orig_w = w;
+		items[n].orig_h = h;
+		items[n].area = w * h;
+		items[n].minimized = c->isminimized;
+		n++;
 	}
 
 	if (n == 0) {
@@ -252,6 +292,11 @@ void overview_scale(Monitor *m) {
 	}
 
 	qsort(items, n, sizeof(OvLayoutItem), compare_layout_items);
+
+	/* The sorted array is normals first, then minimized cards. */
+	int normal_cnt = 0;
+	while (normal_cnt < n && !items[normal_cnt].minimized)
+		normal_cnt++;
 
 	float max_avail_w = fmaxf(1.0f, m->w.width - 2 * target_gappo);
 	float max_avail_h = fmaxf(1.0f, m->w.height - 2 * target_gappo);
@@ -274,13 +319,18 @@ void overview_scale(Monitor *m) {
 		float mid = (low + high) / 2.0f;
 		bool ok = true;
 		int placed_cnt = 0;
+		float min_y = 0.0f;
 
 		for (int k = 0; k < n; k++) {
+			if (k == normal_cnt && normal_cnt > 0)
+				min_y = placed_bottom(placed, normal_cnt,
+									  (float)target_gappi);
 			float w = items[k].orig_w * mid;
 			float h = items[k].orig_h * mid;
 			OvPlacedRect out;
 			if (!try_place(placed, placed_cnt, w, h, (float)target_gappi,
-						   max_avail_w, max_avail_h, &out, cands, feas)) {
+						   max_avail_w, max_avail_h, min_y, &out, cands,
+						   feas)) {
 				ok = false;
 				break;
 			}
@@ -297,13 +347,17 @@ void overview_scale(Monitor *m) {
 
 	if (best_s > 0.0f) {
 		int placed_cnt = 0;
+		float min_y = 0.0f;
 
 		for (int k = 0; k < n; k++) {
+			if (k == normal_cnt && normal_cnt > 0)
+				min_y = placed_bottom(placed, normal_cnt,
+									  (float)target_gappi);
 			float w = items[k].orig_w * best_s;
 			float h = items[k].orig_h * best_s;
 			OvPlacedRect out;
 			try_place(placed, placed_cnt, w, h, (float)target_gappi,
-					  max_avail_w, max_avail_h, &out, cands, feas);
+					  max_avail_w, max_avail_h, min_y, &out, cands, feas);
 			placed[placed_cnt++] = out;
 		}
 
@@ -345,7 +399,7 @@ void overview_scale(Monitor *m) {
 		}
 
 		for (int k = 0; k < n; k++) {
-			client_tile_resize(items[k].c, overview_boxes[k], 0);
+			overview_place(items[k].c, overview_boxes[k]);
 		}
 		free(overview_boxes);
 	}
@@ -406,8 +460,7 @@ void overview_layout_column(Monitor *m, Client **items, int cnt, float x,
 	for (int i = 0; i < cnt; i++) {
 		int ix = (int)(x + (col_w - ws[i]) / 2.0f + 0.5f);
 		int iy = (int)(y + 0.5f);
-		client_tile_resize(items[i],
-						   (struct wlr_box){ix, iy, (int)ws[i], (int)hs[i]}, 0);
+		overview_place(items[i], (struct wlr_box){ix, iy, (int)ws[i], (int)hs[i]});
 		y += hs[i] + gap;
 	}
 
@@ -415,23 +468,47 @@ void overview_layout_column(Monitor *m, Client **items, int cnt, float x,
 	free(hs);
 }
 
+/* Keeps minimized cards after the normal ones in a tab-mode column. */
+static void column_minimized_last(Client **list, int cnt) {
+	Client **tmp = calloc(cnt, sizeof(*tmp));
+	if (!tmp)
+		return;
+	int n = 0;
+	for (int i = 0; i < cnt; i++)
+		if (!list[i]->isminimized)
+			tmp[n++] = list[i];
+	for (int i = 0; i < cnt; i++)
+		if (list[i]->isminimized)
+			tmp[n++] = list[i];
+	memcpy(list, tmp, cnt * sizeof(*tmp));
+	free(tmp);
+}
+
 void overview_scale_tab(Monitor *m) {
 	int32_t target_gappo = config.overviewgappo;
 	int32_t target_gappi = config.overviewgappi;
 
-	if (m->visible_clients <= 0)
+	int count = 0;
+	Client *c;
+	wl_list_for_each(c, &server.clients, link) {
+		if (overview_client_shown(c, m))
+			count++;
+	}
+	if (count <= 0)
 		return;
 
-	Client **items = calloc(m->visible_clients, sizeof(Client *));
+	Client **items = calloc(count, sizeof(Client *));
 	if (!items)
 		return;
 
+	/* Normal windows first, minimized cards after them. */
 	int n = 0;
-	Client *c;
-	wl_list_for_each(c, &server.clients, link) {
-		if (c->mon != m)
-			continue;
-		if (VISIBLEON(c, m) && !c->isunglobal && !client_is_x11_popup(c)) {
+	for (int pass = 0; pass < 2; pass++) {
+		bool minimized = pass == 1;
+		wl_list_for_each(c, &server.clients, link) {
+			if (!overview_client_shown(c, m) ||
+				((c->isminimized != 0) != minimized))
+				continue;
 			items[n++] = c;
 		}
 	}
@@ -441,11 +518,11 @@ void overview_scale_tab(Monitor *m) {
 		return;
 	}
 
-	// Index of the focused window (or the first one if none).
+	// Index of the focused window (or the first normal one if none/minimized).
 	Client *sel = m->sel;
 	int focus_idx = 0;
 	for (int i = 0; i < n; i++) {
-		if (items[i] == sel) {
+		if (items[i] == sel && !items[i]->isminimized) {
 			focus_idx = i;
 			break;
 		}
@@ -505,7 +582,7 @@ void overview_scale_tab(Monitor *m) {
 		}
 		int ix = (int)(center_x + (center_w - w) / 2.0f + 0.5f);
 		int iy = (int)(base_y + (avail_h - (h + title_block_h)) / 2.0f + 0.5f);
-		client_tile_resize(focus, (struct wlr_box){ix, iy, (int)w, (int)h}, 0);
+		overview_place(focus, (struct wlr_box){ix, iy, (int)w, (int)h});
 	}
 
 	// The rest split into the left/right columns; on focus change they
@@ -533,6 +610,10 @@ void overview_scale_tab(Monitor *m) {
 		left[nl++] = items[idx];
 	}
 
+	/* Inside each column, minimized cards come after the normal ones. */
+	column_minimized_last(right, nr);
+	column_minimized_last(left, nl);
+
 	overview_layout_column(m, left, nl, left_x, base_y, side_w, avail_h,
 						   gap_edge);
 	overview_layout_column(m, right, nr, right_x, base_y, side_w, avail_h,
@@ -553,8 +634,14 @@ void create_jump_hints(Monitor *m) {
 	int label_idx = 0;
 	Client *c;
 
-	wl_list_for_each(c, &server.clients, link) {
-		if (VISIBLEON(c, m) && !c->isunglobal && !client_is_x11_popup(c)) {
+	/* Normal windows get the first labels, minimized cards the later ones,
+	 * matching the card order. */
+	for (int pass = 0; pass < 2 && label_idx < (int)jump_labels_len; pass++) {
+		bool minimized = pass == 1;
+		wl_list_for_each(c, &server.clients, link) {
+			if (!overview_client_shown(c, m) ||
+				((c->isminimized != 0) != minimized))
+				continue;
 			if (label_idx >= (int)jump_labels_len)
 				break;
 			char c_char = jump_labels[label_idx];

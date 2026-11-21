@@ -2424,8 +2424,16 @@ void set_overview(const Arg *arg, bool enter, Monitor *m) {
 		wl_list_for_each(c, &server.clients, link) {
 			if (!c || c->mon != m)
 				continue;
-			if (!client_is_unmanaged(c) && !client_is_x11_popup(c) &&
-				!c->isminimized && !c->isunglobal && !(c->tags & TAG0_MASK) &&
+			if (client_is_unmanaged(c) || client_is_x11_popup(c) ||
+				c->isunglobal)
+				continue;
+			if (c->isminimized) {
+				/* Minimized windows show as cards too. */
+				if (c->user_minimized)
+					visible_client_number++;
+				continue;
+			}
+			if (!(c->tags & TAG0_MASK) &&
 				overview_client_on_current_tags(c, only_current, current_tags))
 				visible_client_number++;
 		}
@@ -2464,9 +2472,15 @@ void set_overview(const Arg *arg, bool enter, Monitor *m) {
 			if (!c || c->mon != m)
 				continue;
 			if (client_is_unmanaged(c) || client_is_x11_popup(c) ||
-				c->isunglobal || c->isminimized || (c->tags & TAG0_MASK) ||
-				!client_surface(c)->mapped ||
-				!overview_client_on_current_tags(c, only_current, current_tags))
+				c->isunglobal)
+				continue;
+			if (c->isminimized) {
+				if (!c->user_minimized)
+					continue;
+			} else if ((c->tags & TAG0_MASK) ||
+					   !client_surface(c)->mapped ||
+					   !overview_client_on_current_tags(c, only_current,
+														current_tags))
 				continue;
 			c->animation.overining = true;
 			c->animation.overview_transition = true;
@@ -2485,13 +2499,27 @@ void set_overview(const Arg *arg, bool enter, Monitor *m) {
 
 		m->tagset[m->seltags] = target;
 		wl_list_for_each(c, &server.clients, link) {
-			if (c && c->mon == m && !c->iskilling && !client_is_unmanaged(c) &&
-				!c->isunglobal && !c->isminimized && !client_is_x11_popup(c) &&
-				client_surface(c)->mapped && !(c->tags & TAG0_MASK)) {
+			if (!c || c->mon != m || c->iskilling || client_is_unmanaged(c) ||
+				c->isunglobal || client_is_x11_popup(c) ||
+				(c->tags & TAG0_MASK))
+				continue;
+			if (c->isminimized) {
+				/* Leave every minimized window minimized: only take down
+				 * its card and restore its geometry/state. */
+				if (c->user_minimized &&
+					(c->ov_card_tree || c->overview_scene_surface))
+					overview_restore(c, &(Arg){.ui = c->tags});
+				continue;
+			}
+			if (client_surface(c)->mapped) {
 				c->animation.overview_transition = true;
 				overview_restore(c, &(Arg){.ui = target});
 			}
 		}
+		/* Picking a minimized card restores it through the same path as
+		 * the dock, so a `traditional` view snaps it back into its zone. */
+		if (sel && sel->isminimized && sel->user_minimized)
+			restore_user_minimized(sel);
 	}
 
 	client_view_on_monitor(&(Arg){.ui = target}, false, m, true);
