@@ -234,6 +234,13 @@ struct Client {
 	int32_t trad_zone;
 	struct wlr_box trad_float_geom;
 	bool trad_floated;
+	/* Pushed out of a zone with nowhere to go: minimized instead of floated,
+	 * with the zone remembered so it can return when the zone frees.
+	 * TRAD_MAX means it was pushed out of the maximized state. */
+	int32_t trad_push_zone;
+	uint32_t trad_push_tag;
+	uint32_t trad_push_seq;
+	Monitor *trad_push_mon;
 	float grid_col_per;
 	float grid_row_per;
 	float old_grid_col_per;
@@ -445,6 +452,9 @@ void reset_maximizescreen_size(Client *c);
 void set_minimized(Client *c);
 void unminimize(Client *c);
 void restore_user_minimized(Client *c);
+/* Same, onto an explicit tag mask and with optional focus (used when a
+ * pushed-out window returns by itself on its remembered tag). */
+void restore_user_minimized_on(Client *c, uint32_t tags, bool focus);
 void exit_scroller_stack(Client *c);
 void clear_fullscreen_and_maximized_state(Monitor *m);
 void clear_fullscreen_for_incoming_tiled_client(Client *incoming);

@@ -932,6 +932,24 @@ int32_t restore_minimized(const Arg *arg) {
 	if (!c)
 		return 0;
 
+	/* A user-minimized window (pushed out of a `traditional` zone, or
+	 * minimized by hand) restores through the shared path, so a
+	 * `traditional` view puts it back into its zone. This function keeps
+	 * its own monitor, tag and focus choices. Scratchpad windows keep the
+	 * plain restore below. */
+	if (c->isminimized && c->user_minimized) {
+		c->mon = server.selected_monitor;
+		restore_user_minimized_on(
+			c,
+			(focused && focused != c && focused->tags)
+				? focused->tags
+				: server.selected_monitor
+					  ->tagset[server.selected_monitor->seltags],
+			true);
+		pointer_warp_to_client(c);
+		return 0;
+	}
+
 	bool isfloating_before_scratchpad = c->isfloating_before_scratchpad;
 
 	/* Clear scratchpad & minimized state */
@@ -1707,7 +1725,7 @@ int32_t toggle_scratchpad(const Arg *arg) {
 
 		if (!shown && SCRATCHPAD_SHOWN(c))
 			shown = c;
-		else if (c->is_in_scratchpad)
+		else if (c->is_in_scratchpad && !c->user_minimized)
 			hidden = c; // LIFO insertion puts the oldest scratchpad last.
 	}
 

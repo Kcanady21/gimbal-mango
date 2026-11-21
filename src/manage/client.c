@@ -3437,6 +3437,14 @@ void show_hide_client(Client *c) {
 	if (!c || !c->mon)
 		return;
 
+	/* A user-minimized window is not a scratchpad, even though minimizing
+	 * sets `is_in_scratchpad`. Restoring it here would leave that flag set
+	 * and skip its `traditional` zone, so use the shared restore instead. */
+	if (c->isminimized && c->user_minimized) {
+		restore_user_minimized(c);
+		return;
+	}
+
 	set_size_per(c->mon, c, false);
 	target = get_tags_first_tag(c->oldtags);
 
@@ -3850,11 +3858,22 @@ void set_minimized(Client *c) {
 /* Bring back a minimized window in its pre-minimize tiled/floating state,
  * on the current tag of its monitor (like restore_minimized). Without this,
  * dock activation went through the scratchpad path and left it floating. */
-void restore_user_minimized(Client *c) {
+void restore_user_minimized_on(Client *c, uint32_t tags, bool focus) {
 	if (!c || !c->mon || c->iskilling)
 		return;
 
 	bool floating = c->isfloating_before_scratchpad;
+	/* A window pushed out of a `traditional` zone comes back into it; a
+	 * snapped window minimized by hand keeps its zone. Capture it before
+	 * the window becomes visible again so `traditional_sync_view` cannot
+	 * float it on a transient conflict. */
+	int32_t trad_zone = c->trad_push_zone != TRAD_NONE ? c->trad_push_zone
+													  : c->trad_zone;
+	c->trad_push_zone = TRAD_NONE;
+	c->trad_push_tag = 0;
+	c->trad_push_mon = NULL;
+	c->trad_push_seq = 0;
+	c->trad_zone = TRAD_NONE;
 
 	c->user_minimized = false;
 	c->is_in_scratchpad = 0;
@@ -3863,18 +3882,31 @@ void restore_user_minimized(Client *c) {
 	client_pending_minimized_state(c, 0);
 	c->iscustomsize = 0;
 
-	c->tags = c->mon->tagset[c->mon->seltags];
+	c->tags = tags;
 	c->oldtags = c->tags;
 	c->is_pending_open_animation = true;
 
-	client_set_floating(c, floating, true);
+	/* Restoring into a `traditional` zone re-sizes the window right after
+	 * this; skip the animated path, whose tag-in animation would swallow
+	 * the client's size commit and leave it at the old size. */
+	client_set_floating(c, floating, trad_zone == TRAD_NONE);
 	client_reparent_group(c);
 	client_update_border_color(c);
+
+	traditional_after_restore(c, trad_zone, tags);
+
 	arrange(c->mon, false, false);
 	clear_other_fullscreen_on_tag(c);
-	client_focus(c, 1);
+	if (focus)
+		client_focus(c, 1);
 	if (c->foreign_toplevel)
 		wlr_foreign_toplevel_handle_v1_set_activated(c->foreign_toplevel, true);
+}
+
+void restore_user_minimized(Client *c) {
+	if (!c || !c->mon)
+		return;
+	restore_user_minimized_on(c, c->mon->tagset[c->mon->seltags], true);
 }
 
 void unminimize(Client *c) {
@@ -3993,6 +4025,11 @@ void client_pending_minimized_state(Client *c, int32_t isminimized) {
 }
 
 void show_scratchpad(Client *c) {
+	/* Showing it as a scratchpad, not restoring a user-minimized window:
+	 * `set_minimized` marked it user-minimized on the way in, and the
+	 * restore guard in `show_hide_client` must not take over. */
+	c->user_minimized = false;
+
 	if (c->isfullscreen || c->ismaximizescreen) {
 		client_pending_fullscreen_state(c, 0);
 		client_pending_maximized_state(c, 0);
@@ -5095,13 +5132,22 @@ void handle_xwayland_surface_request_activate(struct wl_listener *listener,
 	}
 
 	if (c->isminimized) {
-		client_pending_minimized_state(c, 0);
-		c->tags = c->mon->tagset[c->mon->seltags];
-		c->is_in_scratchpad = 0;
-		c->isnamedscratchpad = 0;
-		client_update_border_color(c);
-		if (VISIBLEON(c, c->mon)) {
+		if (c->user_minimized) {
+			/* Restore through the shared path so a `traditional` view puts
+			 * the window back into its zone. The focus_on_activate logic
+			 * below still decides whether it takes focus. */
+			restore_user_minimized_on(c,
+									  c->mon->tagset[c->mon->seltags], false);
 			need_arrange = true;
+		} else {
+			client_pending_minimized_state(c, 0);
+			c->tags = c->mon->tagset[c->mon->seltags];
+			c->is_in_scratchpad = 0;
+			c->isnamedscratchpad = 0;
+			client_update_border_color(c);
+			if (VISIBLEON(c, c->mon)) {
+				need_arrange = true;
+			}
 		}
 	}
 

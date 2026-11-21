@@ -52,17 +52,23 @@ static uint32_t traditional_zone_mask(int32_t zone) {
 	return 0;
 }
 
-static bool traditional_zone_visible(Client *c, Monitor *m) {
-	return c && !c->iskilling && !c->isminimized && VISIBLEON(c, m);
+/* A window that counts for the drop rules on monitor `m` and tag mask
+ * `tag`: on that monitor and tag, not minimized or closing. Global windows
+ * are visible on every tag. The rules work on an explicit tag rather than
+ * the visible one, so restoring a window onto a hidden tag cannot move or
+ * minimize the windows of the tag Kyle is looking at. */
+static bool traditional_zone_visible(Client *c, Monitor *m, uint32_t tag) {
+	return c && !c->iskilling && !c->isminimized && c->mon == m && tag &&
+		   ((c->tags & tag) || c->isglobal);
 }
 
 /* The window occupying `zone` on this monitor and tag (at most one),
  * ignoring `except` (the window being dropped). */
-static Client *traditional_zone_client(Monitor *m, int32_t zone,
+static Client *traditional_zone_client(Monitor *m, uint32_t tag, int32_t zone,
 									   Client *except) {
 	Client *c = NULL;
 	wl_list_for_each(c, &server.clients, link) {
-		if (c != except && traditional_zone_visible(c, m) &&
+		if (c != except && traditional_zone_visible(c, m, tag) &&
 			c->trad_zone == zone)
 			return c;
 	}
@@ -70,11 +76,12 @@ static Client *traditional_zone_client(Monitor *m, int32_t zone,
 }
 
 /* No window blocks `zone` (no occupant of it and no half covering it). */
-static bool traditional_zone_free(Monitor *m, int32_t zone) {
+static bool traditional_zone_free(Monitor *m, uint32_t tag, int32_t zone) {
 	uint32_t mask = traditional_zone_mask(zone);
 	Client *c = NULL;
 	wl_list_for_each(c, &server.clients, link) {
-		if (!traditional_zone_visible(c, m) || c->trad_zone == TRAD_NONE)
+		if (!traditional_zone_visible(c, m, tag) ||
+			c->trad_zone == TRAD_NONE)
 			continue;
 		if (traditional_zone_mask(c->trad_zone) & mask)
 			return false;
@@ -83,10 +90,10 @@ static bool traditional_zone_free(Monitor *m, int32_t zone) {
 }
 
 /* No window on this half of the screen (half itself and both quadrants). */
-static bool traditional_side_empty(Monitor *m, int32_t side) {
+static bool traditional_side_empty(Monitor *m, uint32_t tag, int32_t side) {
 	Client *c = NULL;
 	wl_list_for_each(c, &server.clients, link) {
-		if (!traditional_zone_visible(c, m) || c->trad_zone == TRAD_NONE)
+		if (!traditional_zone_visible(c, m, tag) || c->trad_zone == TRAD_NONE)
 			continue;
 		if (side == TRAD_LEFT
 				? (traditional_zone_mask(c->trad_zone) &
@@ -335,15 +342,128 @@ void traditional_drag_unsnap(Client *c, double x, double y) {
 /* Drops (Kyle's rules; the right side mirrors the left)               */
 /* ------------------------------------------------------------------ */
 
-static Client *traditional_maximized_client(Monitor *m, Client *except) {
+static Client *traditional_maximized_client(Monitor *m, uint32_t tag,
+											Client *except) {
 	Client *c = NULL;
 	wl_list_for_each(c, &server.clients, link) {
-		if (c == except || !traditional_zone_visible(c, m))
+		if (c == except || !traditional_zone_visible(c, m, tag))
 			continue;
 		if (c->ismaximizescreen)
 			return c;
 	}
 	return NULL;
+}
+
+/* An occupant that has nowhere to go is minimized, not floated, with its
+ * zone remembered so it can come back when the zone frees. `zone` is
+ * TRAD_MAX for the previously maximized window of a maximize drop. */
+static void traditional_push_out(Client *c, Monitor *m, uint32_t tag,
+								 int32_t zone) {
+	static uint32_t next_seq;
+
+	if (!c || c == server.grab_client)
+		return;
+	c->trad_push_zone = zone;
+	c->trad_push_tag = tag;
+	c->trad_push_mon = m;
+	c->trad_push_seq = ++next_seq;
+	c->trad_zone = TRAD_NONE;
+	set_minimized(c);
+}
+
+/* Kyle's drop rules, for an explicit zone on monitor `m` and tag `tag`.
+ * `c` takes the zone; the right side mirrors the left. Returns true when a
+ * window was pushed out. */
+static bool traditional_apply_drop(Client *c, int32_t zone, uint32_t tag) {
+	Monitor *m = c ? c->mon : NULL;
+	if (!m || zone == TRAD_NONE || !tag)
+		return false;
+	bool pushed = false;
+
+	if (zone == TRAD_MAX) {
+		/* Maximize with Mango's own state. Snapped windows underneath keep
+		 * their zones; a previous maximized window is pushed out. */
+		Client *prev = traditional_maximized_client(m, tag, c);
+		client_set_maximize_screen(c, 1, true);
+		if (prev) {
+			if (prev->ismaximizescreen)
+				client_set_maximize_screen(prev, 0, true);
+			traditional_push_out(prev, m, tag, TRAD_MAX);
+			pushed = true;
+		}
+		return pushed;
+	}
+
+	bool left_side = (zone == TRAD_LEFT || zone == TRAD_TL || zone == TRAD_BL);
+
+	if (zone == TRAD_LEFT || zone == TRAD_RIGHT) {
+		Client *occ = traditional_zone_client(m, tag, zone, c);
+		/* Take the zone first: the push below minimizes the occupant, and
+		 * the arrange that follows must see the zone taken. */
+		traditional_snap_to(c, zone);
+		if (occ) {
+			/* Rule 1: the occupant moves to the other half when that side
+			 * is completely empty; otherwise it is pushed out. */
+			int32_t opp = left_side ? TRAD_RIGHT : TRAD_LEFT;
+			if (traditional_side_empty(m, tag, opp))
+				traditional_snap_to(occ, opp);
+			else {
+				traditional_push_out(occ, m, tag, occ->trad_zone);
+				pushed = true;
+			}
+		} else {
+			/* Rule 2: quadrant windows of this side move to the matching
+			 * opposite quadrants when those are free, else they are pushed
+			 * out. */
+			int32_t q1 = left_side ? TRAD_TL : TRAD_TR;
+			int32_t q2 = left_side ? TRAD_BL : TRAD_BR;
+			int32_t m1 = left_side ? TRAD_TR : TRAD_TL;
+			int32_t m2 = left_side ? TRAD_BR : TRAD_BL;
+			Client *w1 = traditional_zone_client(m, tag, q1, c);
+			Client *w2 = traditional_zone_client(m, tag, q2, c);
+			if (w1) {
+				if (traditional_zone_free(m, tag, m1))
+					traditional_snap_to(w1, m1);
+				else {
+					traditional_push_out(w1, m, tag, w1->trad_zone);
+					pushed = true;
+				}
+			}
+			if (w2) {
+				if (traditional_zone_free(m, tag, m2))
+					traditional_snap_to(w2, m2);
+				else {
+					traditional_push_out(w2, m, tag, w2->trad_zone);
+					pushed = true;
+				}
+			}
+		}
+	} else {
+		Client *occ = traditional_zone_client(m, tag, zone, c);
+		traditional_snap_to(c, zone);
+		if (occ) {
+			/* Rule 4: the occupant moves to the matching opposite quadrant
+			 * when that is free; otherwise it is pushed out. */
+			int32_t mq = left_side ? (zone == TRAD_TL ? TRAD_TR : TRAD_BR)
+								   : (zone == TRAD_TR ? TRAD_TL : TRAD_BL);
+			if (traditional_zone_free(m, tag, mq))
+				traditional_snap_to(occ, mq);
+			else {
+				traditional_push_out(occ, m, tag, occ->trad_zone);
+				pushed = true;
+			}
+		} else {
+			/* Rule 3: a half window on the same side shrinks into the other
+			 * quadrant of that side. */
+			int32_t half = left_side ? TRAD_LEFT : TRAD_RIGHT;
+			int32_t oq = left_side ? (zone == TRAD_TL ? TRAD_BL : TRAD_TL)
+								   : (zone == TRAD_TR ? TRAD_BR : TRAD_TR);
+			Client *halfw = traditional_zone_client(m, tag, half, c);
+			if (halfw)
+				traditional_snap_to(halfw, oq);
+		}
+	}
+	return pushed;
 }
 
 void traditional_handle_drop(Client *c) {
@@ -352,92 +472,56 @@ void traditional_handle_drop(Client *c) {
 		apply_window_snap(c);
 		return;
 	}
-	uint32_t tag = get_mon_curtag(m);
 	int32_t zone = traditional_zone_at(m, server.cursor->x, server.cursor->y);
 
 	if (zone == TRAD_NONE) {
-		/* Outside any zone: the ordinary edge-magnet snap applies. */
+		/* Outside any zone: the ordinary edge-magnet snap applies. Arrange
+		 * anyway: a zone may have just been freed, and the pushed-out
+		 * windows are checked in there. */
 		apply_window_snap(c);
-		traditional_check_ratios(m, tag);
+		traditional_check_ratios(m, get_mon_curtag(m));
+		arrange(m, false, false);
 		return;
 	}
 
+	bool pushed = traditional_apply_drop(c, zone, m->tagset[m->seltags] &
+													 TAGMASK);
+	arrange(m, false, false);
+	/* Pushing an occupant out minimizes it, which moves focus; keep it on
+	 * the window that was just dropped, as a plain drop does. */
+	if (pushed && !c->isminimized && VISIBLEON(c, m))
+		client_focus(c, 1);
+}
+
+/* A minimized window being restored: put it back into `zone` on a
+ * `traditional` view using the drop rules, or bring it back maximized. */
+void traditional_after_restore(Client *c, int32_t zone, uint32_t tag) {
+	Monitor *m = c ? c->mon : NULL;
+	uint32_t idx = tag ? get_tags_first_tag_num(tag) : 0;
+	bool trad_view = m && idx < PERTAG_SLOTS && tag &&
+					 m->pertag->ltidxs[idx]->id == TRADITIONAL;
+	if (!m || zone == TRAD_NONE || !trad_view)
+		return;
+
 	if (zone == TRAD_MAX) {
-		/* Maximize with Mango's own maximize state; snapped windows
-		 * underneath keep their zones, a previous maximized window floats. */
-		Client *prev = traditional_maximized_client(m, c);
+		Client *prev = traditional_maximized_client(m, tag, c);
 		if (prev) {
 			if (prev->ismaximizescreen)
 				client_set_maximize_screen(prev, 0, true);
-			if (prev->trad_zone != TRAD_NONE)
-				traditional_float_window(prev);
+			traditional_push_out(prev, m, tag, TRAD_MAX);
 		}
 		client_set_maximize_screen(c, 1, true);
 		return;
 	}
 
-	bool left_side = (zone == TRAD_LEFT || zone == TRAD_TL || zone == TRAD_BL);
+	c->trad_zone = zone;
+	traditional_apply_drop(c, zone, tag);
 
-	if (zone == TRAD_LEFT || zone == TRAD_RIGHT) {
-		Client *occ = traditional_zone_client(m, zone, c);
-		if (occ) {
-			/* Rule 1: the occupant of the half moves to the other half
-			 * when that side is completely empty; otherwise it floats.
-			 * Either way the dropped window takes the zone. */
-			int32_t opp = left_side ? TRAD_RIGHT : TRAD_LEFT;
-			if (traditional_side_empty(m, opp))
-				traditional_snap_to(occ, opp);
-			else
-				traditional_float_window(occ);
-			traditional_snap_to(c, zone);
-		} else {
-			/* Rule 2: quadrant windows of this side move to the matching
-			 * opposite quadrants when those are free, else they float. */
-			int32_t q1 = left_side ? TRAD_TL : TRAD_TR;
-			int32_t q2 = left_side ? TRAD_BL : TRAD_BR;
-			int32_t m1 = left_side ? TRAD_TR : TRAD_TL;
-			int32_t m2 = left_side ? TRAD_BR : TRAD_BL;
-			Client *w1 = traditional_zone_client(m, q1, c);
-			Client *w2 = traditional_zone_client(m, q2, c);
-			if (w1) {
-				if (traditional_zone_free(m, m1))
-					traditional_snap_to(w1, m1);
-				else
-					traditional_float_window(w1);
-			}
-			if (w2) {
-				if (traditional_zone_free(m, m2))
-					traditional_snap_to(w2, m2);
-				else
-					traditional_float_window(w2);
-			}
-			traditional_snap_to(c, zone);
-		}
-	} else {
-		Client *occ = traditional_zone_client(m, zone, c);
-		if (occ) {
-			/* Rule 4: the occupant moves to the matching opposite quadrant
-			 * when that is free; otherwise it floats. */
-			int32_t mq = left_side ? (zone == TRAD_TL ? TRAD_TR : TRAD_BR)
-								   : (zone == TRAD_TR ? TRAD_TL : TRAD_BL);
-			if (traditional_zone_free(m, mq))
-				traditional_snap_to(occ, mq);
-			else
-				traditional_float_window(occ);
-		} else {
-			/* Rule 3: a half window on the same side shrinks into the other
-			 * quadrant of that side. */
-			int32_t half = left_side ? TRAD_LEFT : TRAD_RIGHT;
-			int32_t oq = left_side ? (zone == TRAD_TL ? TRAD_BL : TRAD_TL)
-								   : (zone == TRAD_TR ? TRAD_BR : TRAD_TR);
-			Client *halfw = traditional_zone_client(m, half, c);
-			if (halfw)
-				traditional_snap_to(halfw, oq);
-		}
-		traditional_snap_to(c, zone);
-	}
-
-	arrange(m, false, false);
+	/* Size it even when its tag is not the visible one: `traditional()`
+	 * only arranges visible windows. */
+	struct wlr_box box;
+	traditional_zone_geometry(m, idx, zone, &box);
+	resize(c, box, (ResizeOpts){.interact = 0});
 }
 
 /* ------------------------------------------------------------------ */
@@ -665,6 +749,60 @@ void traditional_check_ratios(Monitor *m, uint32_t tag) {
 	m->pertag->trad_right_row[tag] = 0.5f;
 }
 
+/* Bring back the pushed-out windows whose zone has freed again, most recent
+ * first, on their remembered tag. One central check per arrange. */
+static bool traditional_pushed_checking;
+
+static void traditional_restore_pushed(Monitor *m) {
+	if (traditional_pushed_checking || !m || !m->pertag)
+		return;
+	traditional_pushed_checking = true;
+
+	for (;;) {
+		Client *best = NULL;
+		Client *c = NULL;
+		uint32_t now = m->tagset[m->seltags] & TAGMASK;
+		wl_list_for_each(c, &server.clients, link) {
+			if (!c || c->trad_push_mon != m || c->mon != m)
+				continue;
+			if (c->trad_push_zone == TRAD_NONE || !c->trad_push_tag)
+				continue;
+			/* A window restored by another path (dock activation, X11
+			 * activate) is no longer minimized; its push state is stale.
+			 * Clear it so it is never re-tagged or re-snapped while Kyle
+			 * is already using it. */
+			if (!c->isminimized || !c->user_minimized) {
+				c->trad_push_zone = TRAD_NONE;
+				c->trad_push_tag = 0;
+				c->trad_push_mon = NULL;
+				c->trad_push_seq = 0;
+				continue;
+			}
+			uint32_t idx = get_tags_first_tag_num(c->trad_push_tag);
+			if (idx >= PERTAG_SLOTS ||
+				m->pertag->ltidxs[idx]->id != TRADITIONAL)
+				continue;
+			if (c->trad_push_zone == TRAD_MAX) {
+				if (traditional_maximized_client(m, c->trad_push_tag, c))
+					continue;
+			} else if (!traditional_zone_free(m, c->trad_push_tag,
+											 c->trad_push_zone)) {
+				continue;
+			}
+			if (!best || c->trad_push_seq > best->trad_push_seq)
+				best = c;
+		}
+		if (!best)
+			break;
+		/* It does not take focus unless nothing else on its view has it. */
+		bool focus = (now & best->trad_push_tag) != 0 &&
+					 (!m->sel || m->sel->isminimized || !VISIBLEON(m->sel, m));
+		restore_user_minimized_on(best, best->trad_push_tag, focus);
+	}
+
+	traditional_pushed_checking = false;
+}
+
 /* ------------------------------------------------------------------ */
 /* Sync on layout changes                                              */
 /* ------------------------------------------------------------------ */
@@ -725,11 +863,15 @@ void traditional_sync_view(Monitor *m) {
 		wl_list_for_each(c, &server.clients, link) {
 			if (c->mon != m || c->iskilling || !VISIBLEON(c, m))
 				continue;
+			/* A dragged window's drop decides its fate; do not untile it
+			 * (and forget its `traditional` origin) mid-grab. */
+			if (c == server.grab_client)
+				continue;
 			if (!c->trad_floated && c->trad_zone == TRAD_NONE)
 				continue;
 			c->trad_floated = false;
 			c->trad_zone = TRAD_NONE;
-			if (c->isfloating && c != server.grab_client) {
+			if (c->isfloating) {
 				syncing++;
 				client_set_floating(c, 0, false);
 				syncing--;
@@ -737,6 +879,12 @@ void traditional_sync_view(Monitor *m) {
 		}
 		traditional_check_ratios(m, tag);
 	}
+
+	/* Pushed-out windows return once their zone frees again. Guarded so the
+	 * arrange this can trigger does not re-enter the whole pass. */
+	syncing++;
+	traditional_restore_pushed(m);
+	syncing--;
 }
 
 /* ------------------------------------------------------------------ */
