@@ -18,6 +18,9 @@ void mango_overview_input_barrier_end(Monitor *m);
 
 // Returns 0 when the target window shares its tag with other windows.
 uint32_t want_restore_fullscreen(Client *target_client);
+// True for a window the overview shows on `m`: the visible ones plus (while
+// the overview is open) the monitor's user-minimized windows.
+bool overview_client_shown(Client *c, Monitor *m);
 // Recomputes layout after surface commit (scene_surface commit resets
 // dest/source and needs to be reapplied).
 void handle_overview_card_surface_commit(struct wl_listener *listener,

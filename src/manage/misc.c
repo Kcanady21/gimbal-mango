@@ -237,7 +237,12 @@ void get_layout_abbr(char *abbr, const char *full_name) {
 Client *client_at_point(double x, double y) {
 	Client *c = NULL, *tmp = NULL;
 	wl_list_for_each_safe(c, tmp, &server.clients, link) {
-		if (VISIBLEON(c, c->mon) && c->animation.current.x <= x &&
+		/* Minimized windows have a card in the overview and can be picked
+		 * there even though they are not `VISIBLEON`. */
+		bool shown = VISIBLEON(c, c->mon) ||
+					 (c->isminimized && c->user_minimized && c->mon &&
+					  c->mon->isoverview);
+		if (shown && c->animation.current.x <= x &&
 			c->animation.current.y <= y &&
 			c->animation.current.x + c->animation.current.width >= x &&
 			c->animation.current.y + c->animation.current.height >= y) {

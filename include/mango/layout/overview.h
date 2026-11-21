@@ -19,12 +19,15 @@ typedef struct {
 	float orig_w;
 	float orig_h;
 	float area;
+	bool minimized;
 } OvLayoutItem;
 /* Declarations */
 int compare_layout_items(const void *a, const void *b);
+/* `min_y` keeps a card from being packed above that line (minimized cards
+ * follow the normal windows in rows of their own). */
 bool try_place(OvPlacedRect *placed, int placed_cnt, float w, float h,
-			   float gap, float avail_w, float avail_h, OvPlacedRect *out,
-			   OvPoint *cands, OvPoint *feas);
+			   float gap, float avail_w, float avail_h, float min_y,
+			   OvPlacedRect *out, OvPoint *cands, OvPoint *feas);
 void overview_scale(Monitor *m);
 // Overview layout: focused window centered (about half screen width), remaining
 // windows split on both sides.
