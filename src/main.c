@@ -129,6 +129,13 @@
 void handle_quit_signal(int32_t signo);
 void unset_activation_env(void);
 
+/* local/no-session: leave the systemd/D-Bus session alone when this instance
+ * doesn't own it. Set at the start of main(), before mango exports its own
+ * WAYLAND_DISPLAY. Nested = a parent display already exists, the same test
+ * wlr_backend_autocreate uses to pick the wayland/x11 backend over DRM.
+ * MANGO_NO_SESSION=1 opts out explicitly (e.g. under a session manager). */
+static bool skip_session_env = false;
+
 /* Raise the soft NOFILE limit to the hard limit at startup, and restore it in
  * forked children so they keep the original limit. */
 static struct rlimit original_nofile_rlimit = {0};
@@ -291,6 +298,8 @@ static char *env_vars[] = {
 };
 
 void set_activation_env() {
+	if (skip_session_env)
+		return;
 	if (!getenv("DBUS_SESSION_BUS_ADDRESS")) {
 		mango_error(true, WLR_INFO,
 					"Not updating dbus execution environment: "
@@ -335,6 +344,8 @@ cleanup:
 }
 
 void unset_activation_env(void) {
+	if (skip_session_env)
+		return;
 	if (!getenv("DBUS_SESSION_BUS_ADDRESS")) {
 		mango_error(true, WLR_INFO,
 					"Not clearing dbus execution environment: "
@@ -977,6 +988,8 @@ int32_t main(int32_t argc, char *argv[]) {
 	 */
 	if (!getenv("XDG_RUNTIME_DIR"))
 		die("XDG_RUNTIME_DIR must be set");
+	skip_session_env = getenv("MANGO_NO_SESSION") || getenv("WAYLAND_DISPLAY") ||
+					   getenv("WAYLAND_SOCKET") || getenv("DISPLAY");
 	setup();
 	run(startup_cmd, readiness_fd);
 	cleanup();
