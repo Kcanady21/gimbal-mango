@@ -1245,8 +1245,8 @@ void pre_calculate_before_arrange(Monitor *m, bool want_animation,
 		}
 
 		if (!only_calculate && c->mon == m && c->ismaximizescreen &&
-			!c->animation.tagouted && !c->animation.tagouting &&
-			VISIBLEON(c, m)) {
+			c != server.grab_client && !c->animation.tagouted &&
+			!c->animation.tagouting && VISIBLEON(c, m)) {
 			reset_maximizescreen_size(c);
 		}
 	}

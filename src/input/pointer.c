@@ -1120,7 +1120,8 @@ bool pointer_begin_move_resize(Client *gc, uint32_t mode, double x, double y,
 		return false;
 
 	if (!gc || (mode != CurMove && mode != CurResize) ||
-		client_is_unmanaged(gc) || gc->isfullscreen || gc->ismaximizescreen) {
+		client_is_unmanaged(gc) || gc->isfullscreen ||
+		(gc->ismaximizescreen && mode != CurMove)) {
 		server.grab_client = NULL;
 		return false;
 	}
@@ -1128,10 +1129,27 @@ bool pointer_begin_move_resize(Client *gc, uint32_t mode, double x, double y,
 	server.grab_client = gc;
 	server.grab_button = 0;
 	server.grab_is_border_resize = edge != 0;
+	/* A maximized window keeps its maximize state across the drag; only
+	 * fullscreen windows stay undraggable. */
+	server.grab_was_maximized = gc->ismaximizescreen != 0;
+	/* A maximized drag writes the maximized box into float_geom on every
+	 * motion; keep the real floating geometry so Restore and a later
+	 * togglefloating still work after the drag. */
+	if (server.grab_was_maximized) {
+		server.grab_float_geom = gc->float_geom;
+		server.grab_iscustomsize = gc->iscustomsize;
+	}
 
 	switch (server.cursor_mode = mode) {
 	case CurMove:
-		client_drag_begin(gc, x, y);
+		if (server.grab_was_maximized) {
+			/* A maximized window keeps its maximize state and its kind:
+			 * no floating, no drag card. It moves at its maximized size. */
+			server.grab_offset_x = (int32_t)(x - gc->geom.x);
+			server.grab_offset_y = (int32_t)(y - gc->geom.y);
+		} else {
+			client_drag_begin(gc, x, y);
+		}
 		wlr_cursor_set_xcursor(server.cursor, server.cursor_manager, "grab");
 		break;
 	case CurResize:
@@ -1207,6 +1225,23 @@ void pointer_end_grab_client(bool follow_pointer) {
 	 * grab keeps snapping as before, even when the pointer never moved. */
 	border_resize = server.grab_is_border_resize;
 	server.grab_is_border_resize = false;
+	bool was_maximized = server.grab_was_maximized;
+	server.grab_was_maximized = false;
+	/* Undo the maximized box the drag wrote into float_geom. */
+	if (was_maximized) {
+		gc->float_geom = server.grab_float_geom;
+		gc->iscustomsize = server.grab_iscustomsize;
+	}
+
+	/* A plain click on a maximized window must not change anything. */
+	if (was_maximized && !moved) {
+		server.cursor_mode = CurNormal;
+		mango_seat_pointer_clear_focus(server.seat);
+		pointer_process_motion(0, NULL, 0, 0, 0, 0);
+		server.grab_client = NULL;
+		server.start_drag_window = false;
+		return;
+	}
 
 	server.cursor_mode = CurNormal;
 	/* Clear the pointer focus, this way if the cursor is over a surface
@@ -1242,6 +1277,11 @@ void pointer_end_grab_client(bool follow_pointer) {
 	if (gc->drag_to_tile && config.drag_tile_to_tile) {
 		client_drag_place_tile(gc);
 		gc->float_geom = gc->drag_tile_float_backup_geom;
+	} else if (was_maximized) {
+		/* Re-maximize on the monitor and tag the drag ended on. The window
+		 * never lost its maximize state, so un-maximize, the window menu's
+		 * Restore and foreign-toplevel all keep working. */
+		client_set_maximize_screen(gc, 1, true);
 	} else if (!border_resize || moved) {
 		apply_window_snap(gc);
 	}
