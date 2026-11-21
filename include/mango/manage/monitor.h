@@ -86,6 +86,7 @@ struct Monitor {
 	uint32_t hide_clients;
 	struct wlr_scene_optimized_blur *blur;
 	struct wlr_scene_rect *special_dim_rect;
+	struct wlr_scene_rect *trad_preview; /* traditional drop zone preview */
 	MangoBarDecoration *title_message_bar;
 	char last_open_surface[256];
 	struct wlr_ext_workspace_group_handle_v1 *ext_group;
@@ -118,6 +119,10 @@ struct Pertag {
 	float scroller_default_proportion[PERTAG_SLOTS];
 	float scroller_default_proportion_single[PERTAG_SLOTS];
 	int32_t scroller_ignore_proportion_single[PERTAG_SLOTS];
+	/* `traditional` layout split ratios of the usable area, per tag. */
+	float trad_col[PERTAG_SLOTS];
+	float trad_left_row[PERTAG_SLOTS];
+	float trad_right_row[PERTAG_SLOTS];
 	struct DwindleNode *dwindle_root[PERTAG_SLOTS];
 	const Layout *config_ltidxs[PERTAG_SLOTS];
 	const Layout *ltidxs[PERTAG_SLOTS];

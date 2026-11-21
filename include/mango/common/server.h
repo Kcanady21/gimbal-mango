@@ -139,6 +139,9 @@ struct MangoServer {
 	bool grab_was_maximized;			   /* grab started on a maximized window */
 	struct wlr_box grab_float_geom;		   /* float_geom saved for a maximized grab */
 	int32_t grab_iscustomsize;			   /* iscustomsize saved for a maximized grab */
+	int32_t grab_trad_split;			   /* traditional split line being dragged */
+	int32_t grab_trad_unsnap_zone;		   /* zone of a grabbed snapped window */
+	float grab_trad_old_ratio;			   /* split ratio when the drag began */
 	int32_t grab_offset_x, grab_offset_y;  /* client-relative */
 	double grab_pointer_x, grab_pointer_y; /* pointer at grab start */
 	int32_t drag_begin_cursor_x, drag_begin_cursor_y; /* client-relative */

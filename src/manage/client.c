@@ -19,6 +19,7 @@
 #include "mango/layout/layout.h"
 #include "mango/layout/scroll.h"
 #include "mango/layout/tag_ratio.h"
+#include "mango/layout/traditional.h"
 #include "mango/manage/drag_drop.h"
 #include "mango/manage/layer.h"
 #include "mango/manage/misc.h"
@@ -2202,6 +2203,8 @@ void init_client_properties(Client *c) {
 	c->overview_scene_surface = NULL;
 	c->drop_direction = UNDIR;
 	c->enable_drop_area_draw = false;
+	c->trad_zone = TRAD_NONE;
+	c->trad_floated = false;
 	c->isfocusing = false;
 	c->isfloating = 0;
 	c->stayfocused = 0;

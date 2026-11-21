@@ -417,6 +417,8 @@ typedef struct {
 	int32_t monocle_no_radius;
 	int32_t snap_distance;
 	int32_t enable_floating_snap;
+	int32_t traditional_snap_edge;
+	int32_t traditional_corner_size;
 	int32_t float_full_to_top;
 	int32_t drag_tile_to_tile;
 	uint32_t swipe_min_threshold;

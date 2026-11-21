@@ -393,6 +393,10 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 		config->snap_distance = atoi(value);
 	} else if (strcmp(key, "enable_floating_snap") == 0) {
 		config->enable_floating_snap = atoi(value);
+	} else if (strcmp(key, "traditional_snap_edge") == 0) {
+		config->traditional_snap_edge = atoi(value);
+	} else if (strcmp(key, "traditional_corner_size") == 0) {
+		config->traditional_corner_size = atoi(value);
 	} else if (strcmp(key, "float_full_to_top") == 0) {
 		config->float_full_to_top = atoi(value);
 	} else if (strcmp(key, "drag_tile_to_tile") == 0) {
@@ -2648,6 +2652,8 @@ void set_value_default() {
 	config.snap_distance = 30;
 	config.drag_tile_to_tile = 1;
 	config.enable_floating_snap = 0;
+	config.traditional_snap_edge = 24;
+	config.traditional_corner_size = 80;
 	config.float_full_to_top = 0;
 	config.swipe_min_threshold = 1;
 	config.gesture_live = 1;
@@ -3030,6 +3036,10 @@ void override_config(void) {
 	config.focus_cross_tag = CLAMP_INT(config.focus_cross_tag, 0, 1);
 	config.view_current_to_back = CLAMP_INT(config.view_current_to_back, 0, 1);
 	config.enable_floating_snap = CLAMP_INT(config.enable_floating_snap, 0, 1);
+	config.traditional_snap_edge =
+		CLAMP_INT(config.traditional_snap_edge, 1, 200);
+	config.traditional_corner_size =
+		CLAMP_INT(config.traditional_corner_size, 1, 500);
 	config.float_full_to_top = CLAMP_INT(config.float_full_to_top, 0, 1);
 	config.snap_distance = CLAMP_INT(config.snap_distance, 0, 99999);
 	config.cursor_size = CLAMP_INT(config.cursor_size, 4, 512);
