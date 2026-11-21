@@ -19,6 +19,7 @@
 #include "mango/layout/layout.h"
 #include "mango/layout/scroll.h"
 #include "mango/layout/tag_ratio.h"
+#include "mango/layout/traditional.h"
 #include "mango/manage/client.h"
 #include "mango/manage/layer.h"
 #include "mango/manage/misc.h"
@@ -990,6 +991,18 @@ void handle_output_destroy(struct wl_listener *listener, void *data) {
 	cleanup_monitor_scroller(m);
 	cleanup_monitor_tab(m);
 	cleanup_monitor_tag_ratio_states(m);
+
+	/* A minimized window may remember this monitor as the one it was
+	 * pushed out of; forget it so the pointer cannot dangle. */
+	Client *pc = NULL;
+	wl_list_for_each(pc, &server.clients, link) {
+		if (pc->trad_push_mon == m) {
+			pc->trad_push_mon = NULL;
+			pc->trad_push_zone = TRAD_NONE;
+			pc->trad_push_tag = 0;
+			pc->trad_push_seq = 0;
+		}
+	}
 
 	wlr_color_transform_unref(m->icc_transform);
 	m->icc_transform = NULL;
