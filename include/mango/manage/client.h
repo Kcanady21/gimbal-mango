@@ -241,6 +241,9 @@ struct Client {
 	uint32_t trad_push_tag;
 	uint32_t trad_push_seq;
 	Monitor *trad_push_mon;
+	/* Overview card body and title for a window with no usable buffer. */
+	struct wlr_scene_rect *ov_placeholder;
+	MangoJumpLabel *ov_placeholder_title;
 	float grid_col_per;
 	float grid_row_per;
 	float old_grid_col_per;

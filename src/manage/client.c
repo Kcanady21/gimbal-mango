@@ -4540,7 +4540,7 @@ bool client_should_visible(Client *c) {
 	if (c->snapshot_temp_visible)
 		return true;
 
-	if (c->isminimized && !c->animation.tagouting)
+	if (c->isminimized && !c->animation.tagouting && !c->ov_card_tree)
 		return false;
 
 	if (c->is_clip_to_hide)
