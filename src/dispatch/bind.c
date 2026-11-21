@@ -19,6 +19,7 @@
 #include "mango/layout/overview.h"
 #include "mango/layout/scroll.h"
 #include "mango/layout/tag_ratio.h"
+#include "mango/layout/traditional.h"
 #include "mango/manage/client.h"
 #include "mango/manage/misc.h"
 #include "mango/manage/monitor.h"
@@ -1851,6 +1852,11 @@ int32_t toggle_floating(const Arg *arg) {
 		return 0;
 
 	if (!sel)
+		return 0;
+
+	/* In `traditional`, a snapped window unsnaps and an ordinary floating
+	 * window stays as it is; other states fall through. */
+	if (traditional_toggle_floating(sel))
 		return 0;
 
 	bool isfloating = sel->isfloating;

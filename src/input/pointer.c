@@ -12,6 +12,7 @@
 #include "mango/ipc/ipc.h"
 #include "mango/layout/arrange.h"
 #include "mango/layout/layout.h"
+#include "mango/layout/traditional.h"
 #include "mango/manage/client.h"
 #include "mango/manage/drag_drop.h"
 #include "mango/manage/layer.h"
@@ -1022,6 +1023,10 @@ static uint32_t client_resize_edge_at(Client *c, struct wlr_surface *surface,
 		edge = tiled_shared_edges(c, edge);
 	}
 
+	/* A snapped window in `traditional` only resizes on its inner edges. */
+	if (edge)
+		edge = traditional_filter_resize_edges(c, edge);
+
 	return edge;
 }
 
@@ -1126,6 +1131,13 @@ bool pointer_begin_move_resize(Client *gc, uint32_t mode, double x, double y,
 		return false;
 	}
 
+	/* A snapped window's outer edge sits against the screen: a resize grab
+	 * there must do nothing rather than stretch it out of its zone. */
+	if (mode == CurResize && traditional_outer_edge_noop(gc, edge, x, y)) {
+		server.grab_client = NULL;
+		return false;
+	}
+
 	server.grab_client = gc;
 	server.grab_button = 0;
 	server.grab_is_border_resize = edge != 0;
@@ -1139,6 +1151,19 @@ bool pointer_begin_move_resize(Client *gc, uint32_t mode, double x, double y,
 		server.grab_float_geom = gc->float_geom;
 		server.grab_iscustomsize = gc->iscustomsize;
 	}
+	server.grab_trad_unsnap_zone = 0;
+	server.grab_trad_split = TRAD_SPLIT_NONE;
+
+	/* Grabbing the inner edge of a snapped window resizes the split line
+	 * (border grabs and Super+right-drag alike); outer edges do nothing. */
+	if (mode == CurResize &&
+		traditional_begin_split_resize(gc, edge, x, y))
+		return true;
+
+	/* A grab on a snapped window only unsnaps once it actually moves, so a
+	 * plain click leaves the window snapped. */
+	if (mode == CurMove && gc->isfloating)
+		traditional_drag_begin(gc);
 
 	switch (server.cursor_mode = mode) {
 	case CurMove:
@@ -1232,6 +1257,20 @@ void pointer_end_grab_client(bool follow_pointer) {
 		gc->float_geom = server.grab_float_geom;
 		gc->iscustomsize = server.grab_iscustomsize;
 	}
+	bool trad_split = server.grab_trad_split != TRAD_SPLIT_NONE;
+	server.grab_trad_split = TRAD_SPLIT_NONE;
+	server.grab_trad_unsnap_zone = 0;
+	traditional_hide_previews(NULL);
+
+	/* A split-line resize leaves the window snapped; nothing to settle. */
+	if (trad_split) {
+		server.cursor_mode = CurNormal;
+		mango_seat_pointer_clear_focus(server.seat);
+		pointer_process_motion(0, NULL, 0, 0, 0, 0);
+		server.grab_client = NULL;
+		server.start_drag_window = false;
+		return;
+	}
 
 	/* A plain click on a maximized window must not change anything. */
 	if (was_maximized && !moved) {
@@ -1278,12 +1317,30 @@ void pointer_end_grab_client(bool follow_pointer) {
 		client_drag_place_tile(gc);
 		gc->float_geom = gc->drag_tile_float_backup_geom;
 	} else if (was_maximized) {
-		/* Re-maximize on the monitor and tag the drag ended on. The window
-		 * never lost its maximize state, so un-maximize, the window menu's
-		 * Restore and foreign-toplevel all keep working. */
-		client_set_maximize_screen(gc, 1, true);
+		Monitor *tm = server.selected_monitor;
+		int32_t zone = tm ? traditional_zone_at(tm, server.cursor->x,
+												server.cursor->y)
+						  : TRAD_NONE;
+		if (tm && zone != TRAD_NONE && zone != TRAD_MAX &&
+			traditional_is_active(tm)) {
+			/* `traditional`: a maximized window dropped on an edge or a
+			 * corner un-maximizes and snaps there, like Windows. The old
+			 * zone underneath is replaced by the new one. */
+			gc->trad_zone = TRAD_NONE;
+			client_set_maximize_screen(gc, 0, true);
+			traditional_handle_drop(gc);
+		} else {
+			/* Re-maximize on the monitor and tag the drag ended on. The
+			 * window never lost its maximize state, so un-maximize, the
+			 * window menu's Restore and foreign-toplevel all keep working. */
+			client_set_maximize_screen(gc, 1, true);
+		}
 	} else if (!border_resize || moved) {
-		apply_window_snap(gc);
+		if (server.selected_monitor && !server.drop_to_group &&
+			traditional_is_active(server.selected_monitor))
+			traditional_handle_drop(gc);
+		else
+			apply_window_snap(gc);
 	}
 	gc->drag_to_tile = false;
 	if (server.drop_client) {
@@ -1485,10 +1542,33 @@ void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
 
 	/* If we are currently grabbing the mouse, handle and return */
 	if (server.cursor_mode == CurMove) {
+		/* A grab that started on a snapped window unsnaps with the first
+		 * motion: the saved floating size goes under the pointer. */
+		if (traditional_drag_unsnap_pending())
+			traditional_drag_unsnap(server.grab_client, server.cursor->x,
+									server.cursor->y);
 		client_drag_motion(server.grab_client, server.cursor->x,
 						   server.cursor->y, wsov_drop_target);
+		/* Live zone preview of the `traditional` layout, owned by the
+		 * monitor under the pointer. Shown for a dragged float and for a
+		 * maximized grab (edge, corner and top zones); every other
+		 * monitor's preview is hidden so none is stranded there. */
+		bool preview_ok = (server.grab_client->isfloating &&
+						   !server.grab_client->drag_to_tile) ||
+						  server.grab_was_maximized;
+		Monitor *pm = monitor_at_point(server.cursor->x, server.cursor->y);
+		traditional_hide_previews(pm);
+		if (preview_ok && pm && traditional_is_active(pm))
+			traditional_show_preview(
+				pm, traditional_zone_at(pm, server.cursor->x, server.cursor->y));
+		else if (pm)
+			traditional_hide_preview(pm);
 		return;
 	} else if (server.cursor_mode == CurResize) {
+		if (server.grab_trad_split != TRAD_SPLIT_NONE) {
+			traditional_split_resize(server.grab_client);
+			return;
+		}
 		if (server.grab_client->isfloating) {
 			server.grab_client->iscustomsize = 1;
 			Monitor *m = server.grab_client->mon;

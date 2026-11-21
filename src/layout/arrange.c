@@ -8,6 +8,7 @@
 #include "mango/layout/layout.h"
 #include "mango/layout/scroll.h"
 #include "mango/layout/tag_ratio.h"
+#include "mango/layout/traditional.h"
 #include "mango/layout/vertical.h"
 #include "mango/manage/client.h"
 #include "mango/manage/misc.h"
@@ -1306,6 +1307,9 @@ void tag_gather_move_pertag(Monitor *m, uint32_t dst, uint32_t src) {
 		m->pertag->scroller_default_proportion_single[src];
 	m->pertag->scroller_ignore_proportion_single[dst] =
 		m->pertag->scroller_ignore_proportion_single[src];
+	m->pertag->trad_col[dst] = m->pertag->trad_col[src];
+	m->pertag->trad_left_row[dst] = m->pertag->trad_left_row[src];
+	m->pertag->trad_right_row[dst] = m->pertag->trad_right_row[src];
 	m->pertag->dwindle_root[dst] = m->pertag->dwindle_root[src];
 	m->pertag->config_ltidxs[dst] = m->pertag->config_ltidxs[src];
 	m->pertag->ltidxs[dst] = m->pertag->ltidxs[src];
@@ -1404,6 +1408,7 @@ Layout layouts[] = {
 	{"DW", dwindle, "dwindle", DWINDLE},
 	{"F", fair, "fair", FAIR},
 	{"VF", vertical_fair, "vertical_fair", VERTICAL_FAIR},
+	{"TR", traditional, "traditional", TRADITIONAL},
 };
 
 bool special_handle_empty_view(Monitor *m, bool from_view) {
@@ -1439,6 +1444,11 @@ void arrange(Monitor *m, bool want_animation, bool from_view) {
 
 	if (special_handle_empty_view(m, from_view))
 		return;
+
+	/* `traditional` bookkeeping: float/untile on layout change, resolve
+	 * zone conflicts, reset ratios of tags whose last snapped window went
+	 * away. Must run before the layout arranges. */
+	traditional_sync_view(m);
 
 	pre_calculate_before_arrange(m, want_animation, from_view, false);
 	/* Must run after pre_calculate: global windows get their tags rewritten

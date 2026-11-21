@@ -228,6 +228,12 @@ struct Client {
 	bool enable_drop_area_draw;
 	int32_t drop_direction;
 	struct wlr_box drag_tile_float_backup_geom;
+	/* `traditional` layout state: the zone the window occupies on its
+	 * monitor and tag, the floating geometry from before it snapped, and
+	 * whether it floats only because of `traditional`. */
+	int32_t trad_zone;
+	struct wlr_box trad_float_geom;
+	bool trad_floated;
 	float grid_col_per;
 	float grid_row_per;
 	float old_grid_col_per;

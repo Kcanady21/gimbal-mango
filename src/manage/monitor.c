@@ -866,6 +866,9 @@ void handle_new_output(struct wl_listener *listener, void *data) {
 		m->pertag->nmasters[i] = config.default_nmaster;
 		m->pertag->mfacts[i] = config.default_mfact;
 		m->pertag->ltidxs[i] = &layouts[0];
+		m->pertag->trad_col[i] = 0.5f;
+		m->pertag->trad_left_row[i] = 0.5f;
+		m->pertag->trad_right_row[i] = 0.5f;
 	}
 
 	// Applies the tag rule.
@@ -970,6 +973,10 @@ void handle_output_destroy(struct wl_listener *listener, void *data) {
 	if (m->special_dim_rect) {
 		wlr_scene_node_destroy(&m->special_dim_rect->node);
 		m->special_dim_rect = NULL;
+	}
+	if (m->trad_preview) {
+		wlr_scene_node_destroy(&m->trad_preview->node);
+		m->trad_preview = NULL;
 	}
 	title_message_bar_finish(m);
 	if (m->skip_frame_timeout) {

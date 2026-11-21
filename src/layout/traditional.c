@@ -1,0 +1,807 @@
+/* The `traditional` layout: every window floats; dragging a window into an
+ * edge or corner zone snaps it into a half, a quadrant or maximized, and
+ * snapped windows are resized together by dragging the line between them.
+ * Local patch (branch local/traditional-layout). */
+#include "mango/layout/traditional.h"
+#include "mango/animation/client.h"
+#include "mango/common/server.h"
+#include "mango/common/util.h"
+#include "mango/config/parse.h"
+#include "mango/layout/arrange.h"
+#include "mango/layout/layout.h"
+#include "mango/manage/drag_drop.h"
+#include "mango/manage/client.h"
+#include "mango/manage/monitor.h"
+#include "mango/input/pointer.h"
+#include <math.h>
+#include <scenefx/types/wlr_scene.h>
+#include <wlr/types/wlr_compositor.h>
+#include <wlr/types/wlr_cursor.h>
+#include <wlr/types/wlr_scene.h>
+#include <wlr/types/wlr_seat.h>
+#include <wlr/util/edges.h>
+#include <wlr/xcursor.h>
+
+/* ------------------------------------------------------------------ */
+/* Small helpers                                                       */
+/* ------------------------------------------------------------------ */
+
+bool traditional_is_active(Monitor *m) {
+	return m && m->pertag && m->wlr_output && m->wlr_output->enabled &&
+		   !m->isoverview &&
+		   m->pertag->ltidxs[get_mon_curtag(m)]->id == TRADITIONAL;
+}
+
+/* Which zone-slots a window in `zone` blocks on its side of the screen:
+ * a half covers both of its quadrants. */
+static uint32_t traditional_zone_mask(int32_t zone) {
+	switch (zone) {
+	case TRAD_LEFT:
+		return (1u << TRAD_LEFT) | (1u << TRAD_TL) | (1u << TRAD_BL);
+	case TRAD_RIGHT:
+		return (1u << TRAD_RIGHT) | (1u << TRAD_TR) | (1u << TRAD_BR);
+	case TRAD_TL:
+		return 1u << TRAD_TL;
+	case TRAD_TR:
+		return 1u << TRAD_TR;
+	case TRAD_BL:
+		return 1u << TRAD_BL;
+	case TRAD_BR:
+		return 1u << TRAD_BR;
+	}
+	return 0;
+}
+
+static bool traditional_zone_visible(Client *c, Monitor *m) {
+	return c && !c->iskilling && !c->isminimized && VISIBLEON(c, m);
+}
+
+/* The window occupying `zone` on this monitor and tag (at most one),
+ * ignoring `except` (the window being dropped). */
+static Client *traditional_zone_client(Monitor *m, int32_t zone,
+									   Client *except) {
+	Client *c = NULL;
+	wl_list_for_each(c, &server.clients, link) {
+		if (c != except && traditional_zone_visible(c, m) &&
+			c->trad_zone == zone)
+			return c;
+	}
+	return NULL;
+}
+
+/* No window blocks `zone` (no occupant of it and no half covering it). */
+static bool traditional_zone_free(Monitor *m, int32_t zone) {
+	uint32_t mask = traditional_zone_mask(zone);
+	Client *c = NULL;
+	wl_list_for_each(c, &server.clients, link) {
+		if (!traditional_zone_visible(c, m) || c->trad_zone == TRAD_NONE)
+			continue;
+		if (traditional_zone_mask(c->trad_zone) & mask)
+			return false;
+	}
+	return true;
+}
+
+/* No window on this half of the screen (half itself and both quadrants). */
+static bool traditional_side_empty(Monitor *m, int32_t side) {
+	Client *c = NULL;
+	wl_list_for_each(c, &server.clients, link) {
+		if (!traditional_zone_visible(c, m) || c->trad_zone == TRAD_NONE)
+			continue;
+		if (side == TRAD_LEFT
+				? (traditional_zone_mask(c->trad_zone) &
+				   ((1u << TRAD_LEFT) | (1u << TRAD_TL) | (1u << TRAD_BL)))
+				: (traditional_zone_mask(c->trad_zone) &
+				   ((1u << TRAD_RIGHT) | (1u << TRAD_TR) | (1u << TRAD_BR))))
+			return false;
+	}
+	return true;
+}
+
+static void traditional_clamp_to_monitor(Monitor *m, struct wlr_box *box) {
+	if (!m || box->width <= 0 || box->height <= 0)
+		return;
+	if (box->width > m->m.width)
+		box->width = m->m.width;
+	if (box->height > m->m.height)
+		box->height = m->m.height;
+	if (box->x < m->m.x)
+		box->x = m->m.x;
+	if (box->y < m->m.y)
+		box->y = m->m.y;
+	if (box->x + box->width > m->m.x + m->m.width)
+		box->x = m->m.x + m->m.width - box->width;
+	if (box->y + box->height > m->m.y + m->m.height)
+		box->y = m->m.y + m->m.height - box->height;
+}
+
+/* ------------------------------------------------------------------ */
+/* Zones                                                               */
+/* ------------------------------------------------------------------ */
+
+/* Zone under a layout-relative point. Hot zones are measured against the
+ * whole monitor, so throwing the pointer at the screen edge works even with
+ * a bar there; corners are checked before the edge strips. The bottom edge
+ * is deliberately not a zone. */
+int32_t traditional_zone_at(Monitor *m, double x, double y) {
+	if (!m || x < m->m.x || y < m->m.y || x >= m->m.x + m->m.width ||
+		y >= m->m.y + m->m.height)
+		return TRAD_NONE;
+
+	int32_t rx = (int32_t)(x - m->m.x);
+	int32_t ry = (int32_t)(y - m->m.y);
+	int32_t w = m->m.width, h = m->m.height;
+	int32_t corner = MANGO_MIN(config.traditional_corner_size,
+							   MANGO_MIN(w, h) / 2);
+	int32_t edge = config.traditional_snap_edge;
+	bool left_c = rx < corner, right_c = rx >= w - corner;
+	bool top_c = ry < corner, bottom_c = ry >= h - corner;
+
+	if (left_c && top_c)
+		return TRAD_TL;
+	if (right_c && top_c)
+		return TRAD_TR;
+	if (left_c && bottom_c)
+		return TRAD_BL;
+	if (right_c && bottom_c)
+		return TRAD_BR;
+
+	if (rx < edge)
+		return TRAD_LEFT;
+	if (rx >= w - edge)
+		return TRAD_RIGHT;
+	if (ry < edge)
+		return TRAD_MAX;
+	return TRAD_NONE;
+}
+
+/* Target box of a zone, from the monitor's usable area (which already
+ * respects layer-shell exclusive zones such as the bar), the gaps and the
+ * tag's split ratios. */
+void traditional_zone_geometry(Monitor *m, uint32_t tag, int32_t zone,
+							   struct wlr_box *out) {
+	int32_t ie = server.enable_gaps;
+	int32_t oh = ie ? m->gappoh : 0, ov = ie ? m->gappov : 0;
+	int32_t ih = ie ? m->gappih : 0, iv = ie ? m->gappiv : 0;
+	float col = m->pertag->trad_col[tag];
+	float lrow = m->pertag->trad_left_row[tag];
+	float rrow = m->pertag->trad_right_row[tag];
+
+	col = fmaxf(0.1f, fminf(0.9f, col > 0.0f ? col : 0.5f));
+	lrow = fmaxf(0.1f, fminf(0.9f, lrow > 0.0f ? lrow : 0.5f));
+	rrow = fmaxf(0.1f, fminf(0.9f, rrow > 0.0f ? rrow : 0.5f));
+
+	int32_t uw = m->w.width - 2 * oh;
+	int32_t uh = m->w.height - 2 * ov;
+	int32_t colw = (int32_t)roundf((uw - ih * ie) * col);
+	int32_t lh = (int32_t)roundf((uh - iv * ie) * lrow);
+	int32_t rh = (int32_t)roundf((uh - iv * ie) * rrow);
+	int32_t rx = m->w.x + oh + colw + ih * ie;
+
+	switch (zone) {
+	case TRAD_LEFT:
+		*out = (struct wlr_box){.x = m->w.x + oh,
+								.y = m->w.y + ov,
+								.width = colw,
+								.height = uh};
+		break;
+	case TRAD_RIGHT:
+		*out = (struct wlr_box){.x = rx,
+								.y = m->w.y + ov,
+								.width = uw - colw - ih * ie,
+								.height = uh};
+		break;
+	case TRAD_TL:
+		*out = (struct wlr_box){.x = m->w.x + oh,
+								.y = m->w.y + ov,
+								.width = colw,
+								.height = lh};
+		break;
+	case TRAD_BL:
+		*out = (struct wlr_box){.x = m->w.x + oh,
+								.y = m->w.y + ov + lh + iv * ie,
+								.width = colw,
+								.height = uh - lh - iv * ie};
+		break;
+	case TRAD_TR:
+		*out = (struct wlr_box){.x = rx,
+								.y = m->w.y + ov,
+								.width = uw - colw - ih * ie,
+								.height = rh};
+		break;
+	case TRAD_BR:
+		*out = (struct wlr_box){.x = rx,
+								.y = m->w.y + ov + rh + iv * ie,
+								.width = uw - colw - ih * ie,
+								.height = uh - rh - iv * ie};
+		break;
+	default:
+		*out = m->w;
+		break;
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Snap / unsnap                                                       */
+/* ------------------------------------------------------------------ */
+
+/* A window starts floating in `zone`. Its pre-snap floating geometry is
+ * remembered so it can go back when it floats again. */
+static void traditional_snap_to(Client *c, int32_t zone) {
+	if (c->trad_zone == TRAD_NONE &&
+		c->float_geom.width > 0 && c->float_geom.height > 0)
+		c->trad_float_geom = c->float_geom;
+	c->trad_zone = zone;
+}
+
+/* Back to the saved pre-snap floating geometry, clamped onto the monitor. */
+static void traditional_float_window(Client *c) {
+	c->trad_zone = TRAD_NONE;
+	struct wlr_box box = c->trad_float_geom;
+	if (box.width <= 0 || box.height <= 0)
+		box = c->float_geom;
+	traditional_clamp_to_monitor(c->mon, &box);
+	c->float_geom = box;
+	resize(c, box, (ResizeOpts){.interact = 0});
+}
+
+/* togglefloating / window-menu unsnap: same as floating, then rearrange so
+ * the remaining snapped windows (and the ratio reset) settle. */
+void traditional_unsnap(Client *c) {
+	traditional_float_window(c);
+	traditional_check_ratios(c->mon, get_mon_curtag(c->mon));
+	arrange(c->mon, false, false);
+}
+
+/* Returns true when `traditional` handles the toggle itself: a snapped
+ * window unsnaps (back to its floating geometry) and an ordinary floating
+ * window does nothing. Everything else falls through to the normal toggle. */
+bool traditional_toggle_floating(Client *c) {
+	if (!c || !c->mon || c->mon->isoverview || !traditional_is_active(c->mon))
+		return false;
+	if (c->trad_zone != TRAD_NONE) {
+		traditional_unsnap(c);
+		return true;
+	}
+	if (c->isfloating && !c->ismaximizescreen && !c->isfullscreen)
+		return true;
+	return false;
+}
+
+void traditional_drag_begin(Client *c) {
+	if (!c || !c->mon || !c->isfloating || c->ismaximizescreen ||
+		c->isfullscreen || c->drag_to_tile)
+		return;
+	if (!traditional_is_active(c->mon))
+		return;
+	server.grab_trad_unsnap_zone =
+		(c->trad_zone != TRAD_NONE) ? c->trad_zone : 0;
+}
+
+bool traditional_drag_unsnap_pending(void) {
+	return server.grab_trad_unsnap_zone != 0;
+}
+
+/* First motion of a grab that started on a snapped window: restore its
+ * saved floating size, keeping the pointer at the same relative grab
+ * position (scaled down when the saved size is smaller). */
+void traditional_drag_unsnap(Client *c, double x, double y) {
+	Monitor *m = c->mon;
+	int32_t zone = server.grab_trad_unsnap_zone;
+	server.grab_trad_unsnap_zone = 0;
+	if (!m || zone == TRAD_NONE)
+		return;
+
+	struct wlr_box box = c->trad_float_geom;
+	if (box.width <= 0 || box.height <= 0)
+		box = c->geom;
+	if (box.width > m->w.width)
+		box.width = m->w.width;
+	if (box.height > m->w.height)
+		box.height = m->w.height;
+
+	double fx = 0.5, fy = 0.5;
+	if (c->geom.width > 0)
+		fx = (double)server.grab_offset_x / c->geom.width;
+	if (c->geom.height > 0)
+		fy = (double)server.grab_offset_y / c->geom.height;
+	fx = fmax(0.0, fmin(1.0, fx));
+	fy = fmax(0.0, fmin(1.0, fy));
+
+	c->trad_zone = TRAD_NONE;
+	box.x = (int32_t)round(x) - (int32_t)(fx * box.width);
+	box.y = (int32_t)round(y) - (int32_t)(fy * box.height);
+	traditional_clamp_to_monitor(m, &box);
+
+	resize(c, box, (ResizeOpts){.interact = 1});
+	server.grab_offset_x = (int32_t)(fx * box.width);
+	server.grab_offset_y = (int32_t)(fy * box.height);
+	/* The drag card was built at the snapped size: rebuild it at the
+	 * restored size, under the pointer. */
+	if (client_drag_card_active(c)) {
+		client_drag_card_cancel(c);
+		client_drag_card_begin(c, &box);
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Drops (Kyle's rules; the right side mirrors the left)               */
+/* ------------------------------------------------------------------ */
+
+static Client *traditional_maximized_client(Monitor *m, Client *except) {
+	Client *c = NULL;
+	wl_list_for_each(c, &server.clients, link) {
+		if (c == except || !traditional_zone_visible(c, m))
+			continue;
+		if (c->ismaximizescreen)
+			return c;
+	}
+	return NULL;
+}
+
+void traditional_handle_drop(Client *c) {
+	Monitor *m = c ? c->mon : NULL;
+	if (!m || c->iskilling || !client_surface(c)->mapped) {
+		apply_window_snap(c);
+		return;
+	}
+	uint32_t tag = get_mon_curtag(m);
+	int32_t zone = traditional_zone_at(m, server.cursor->x, server.cursor->y);
+
+	if (zone == TRAD_NONE) {
+		/* Outside any zone: the ordinary edge-magnet snap applies. */
+		apply_window_snap(c);
+		traditional_check_ratios(m, tag);
+		return;
+	}
+
+	if (zone == TRAD_MAX) {
+		/* Maximize with Mango's own maximize state; snapped windows
+		 * underneath keep their zones, a previous maximized window floats. */
+		Client *prev = traditional_maximized_client(m, c);
+		if (prev) {
+			if (prev->ismaximizescreen)
+				client_set_maximize_screen(prev, 0, true);
+			if (prev->trad_zone != TRAD_NONE)
+				traditional_float_window(prev);
+		}
+		client_set_maximize_screen(c, 1, true);
+		return;
+	}
+
+	bool left_side = (zone == TRAD_LEFT || zone == TRAD_TL || zone == TRAD_BL);
+
+	if (zone == TRAD_LEFT || zone == TRAD_RIGHT) {
+		Client *occ = traditional_zone_client(m, zone, c);
+		if (occ) {
+			/* Rule 1: the occupant of the half moves to the other half
+			 * when that side is completely empty; otherwise it floats.
+			 * Either way the dropped window takes the zone. */
+			int32_t opp = left_side ? TRAD_RIGHT : TRAD_LEFT;
+			if (traditional_side_empty(m, opp))
+				traditional_snap_to(occ, opp);
+			else
+				traditional_float_window(occ);
+			traditional_snap_to(c, zone);
+		} else {
+			/* Rule 2: quadrant windows of this side move to the matching
+			 * opposite quadrants when those are free, else they float. */
+			int32_t q1 = left_side ? TRAD_TL : TRAD_TR;
+			int32_t q2 = left_side ? TRAD_BL : TRAD_BR;
+			int32_t m1 = left_side ? TRAD_TR : TRAD_TL;
+			int32_t m2 = left_side ? TRAD_BR : TRAD_BL;
+			Client *w1 = traditional_zone_client(m, q1, c);
+			Client *w2 = traditional_zone_client(m, q2, c);
+			if (w1) {
+				if (traditional_zone_free(m, m1))
+					traditional_snap_to(w1, m1);
+				else
+					traditional_float_window(w1);
+			}
+			if (w2) {
+				if (traditional_zone_free(m, m2))
+					traditional_snap_to(w2, m2);
+				else
+					traditional_float_window(w2);
+			}
+			traditional_snap_to(c, zone);
+		}
+	} else {
+		Client *occ = traditional_zone_client(m, zone, c);
+		if (occ) {
+			/* Rule 4: the occupant moves to the matching opposite quadrant
+			 * when that is free; otherwise it floats. */
+			int32_t mq = left_side ? (zone == TRAD_TL ? TRAD_TR : TRAD_BR)
+								   : (zone == TRAD_TR ? TRAD_TL : TRAD_BL);
+			if (traditional_zone_free(m, mq))
+				traditional_snap_to(occ, mq);
+			else
+				traditional_float_window(occ);
+		} else {
+			/* Rule 3: a half window on the same side shrinks into the other
+			 * quadrant of that side. */
+			int32_t half = left_side ? TRAD_LEFT : TRAD_RIGHT;
+			int32_t oq = left_side ? (zone == TRAD_TL ? TRAD_BL : TRAD_TL)
+								   : (zone == TRAD_TR ? TRAD_BR : TRAD_TR);
+			Client *halfw = traditional_zone_client(m, half, c);
+			if (halfw)
+				traditional_snap_to(halfw, oq);
+		}
+		traditional_snap_to(c, zone);
+	}
+
+	arrange(m, false, false);
+}
+
+/* ------------------------------------------------------------------ */
+/* Split-line resize (part E)                                          */
+/* ------------------------------------------------------------------ */
+
+/* Which split line the grabbed edge of a snapped window sits on; 0 when the
+ * edge is against the screen and must do nothing. */
+uint32_t traditional_split_for_edge(Client *c, uint32_t edge) {
+	switch (c->trad_zone) {
+	case TRAD_LEFT:
+		return edge == WLR_EDGE_RIGHT ? TRAD_SPLIT_COL : 0;
+	case TRAD_RIGHT:
+		return edge == WLR_EDGE_LEFT ? TRAD_SPLIT_COL : 0;
+	case TRAD_TL:
+		if (edge == WLR_EDGE_BOTTOM)
+			return TRAD_SPLIT_LEFT_ROW;
+		if (edge == WLR_EDGE_RIGHT)
+			return TRAD_SPLIT_COL;
+		return 0;
+	case TRAD_TR:
+		if (edge == WLR_EDGE_BOTTOM)
+			return TRAD_SPLIT_RIGHT_ROW;
+		if (edge == WLR_EDGE_LEFT)
+			return TRAD_SPLIT_COL;
+		return 0;
+	case TRAD_BL:
+		if (edge == WLR_EDGE_TOP)
+			return TRAD_SPLIT_LEFT_ROW;
+		if (edge == WLR_EDGE_RIGHT)
+			return TRAD_SPLIT_COL;
+		return 0;
+	case TRAD_BR:
+		if (edge == WLR_EDGE_TOP)
+			return TRAD_SPLIT_RIGHT_ROW;
+		if (edge == WLR_EDGE_LEFT)
+			return TRAD_SPLIT_COL;
+		return 0;
+	}
+	return 0;
+}
+
+/* Nearest side of the window to the pointer, restricted to `mask`, for the
+ * Super+right-drag path that carries no explicit edge and for corner grabs
+ * that name two edges. */
+static uint32_t traditional_nearest_edge(Client *c, uint32_t mask, double x,
+										 double y) {
+	double dl = x - c->geom.x;
+	double dr = c->geom.x + c->geom.width - x;
+	double dt = y - c->geom.y;
+	double db = c->geom.y + c->geom.height - y;
+	double mn = 1e18;
+	uint32_t best = 0;
+	if ((mask & WLR_EDGE_LEFT) && dl < mn) {
+		mn = dl;
+		best = WLR_EDGE_LEFT;
+	}
+	if ((mask & WLR_EDGE_RIGHT) && dr < mn) {
+		mn = dr;
+		best = WLR_EDGE_RIGHT;
+	}
+	if ((mask & WLR_EDGE_TOP) && dt < mn) {
+		mn = dt;
+		best = WLR_EDGE_TOP;
+	}
+	if ((mask & WLR_EDGE_BOTTOM) && db < mn)
+		best = WLR_EDGE_BOTTOM;
+	return best;
+}
+
+/* The split line a resize grab on this window and edge would move; 0 when
+ * the edge is an outer one. `edge` 0 means "nearest edge"; a corner grab
+ * naming two edges uses whichever is nearer the pointer. */
+static uint32_t traditional_split_at(Client *gc, uint32_t edge, double x,
+									 double y) {
+	if (edge == 0)
+		edge = WLR_EDGE_LEFT | WLR_EDGE_RIGHT | WLR_EDGE_TOP |
+			   WLR_EDGE_BOTTOM;
+	if (edge & (edge - 1))
+		edge = traditional_nearest_edge(gc, edge, x, y);
+	return traditional_split_for_edge(gc, edge);
+}
+
+/* A resize grab that `traditional` owns: a snapped, ordinary floating
+ * window of an active `traditional` view. */
+static bool traditional_split_applies(Client *gc) {
+	return gc && gc->mon && gc->isfloating && !gc->drag_to_tile &&
+		   !gc->isfullscreen && !gc->ismaximizescreen &&
+		   gc->trad_zone != TRAD_NONE && gc->trad_zone != TRAD_MAX &&
+		   traditional_is_active(gc->mon);
+}
+
+/* True when this resize grab must do nothing: a snapped window's outer
+ * edge, which sits against the screen. */
+bool traditional_outer_edge_noop(Client *gc, uint32_t edge, double x,
+								 double y) {
+	return traditional_split_applies(gc) &&
+		   traditional_split_at(gc, edge, x, y) == 0;
+}
+
+/* Keep only the edges of a snapped window that sit on a split line, so the
+ * border-hover cursor never offers a resize on an outer edge. */
+uint32_t traditional_filter_resize_edges(Client *gc, uint32_t edge) {
+	uint32_t keep = 0;
+	if (!traditional_split_applies(gc))
+		return edge;
+	if ((edge & WLR_EDGE_LEFT) &&
+		traditional_split_for_edge(gc, WLR_EDGE_LEFT))
+		keep |= WLR_EDGE_LEFT;
+	if ((edge & WLR_EDGE_RIGHT) &&
+		traditional_split_for_edge(gc, WLR_EDGE_RIGHT))
+		keep |= WLR_EDGE_RIGHT;
+	if ((edge & WLR_EDGE_TOP) && traditional_split_for_edge(gc, WLR_EDGE_TOP))
+		keep |= WLR_EDGE_TOP;
+	if ((edge & WLR_EDGE_BOTTOM) &&
+		traditional_split_for_edge(gc, WLR_EDGE_BOTTOM))
+		keep |= WLR_EDGE_BOTTOM;
+	return keep;
+}
+
+bool traditional_begin_split_resize(Client *gc, uint32_t edge, double x,
+									double y) {
+	if (!traditional_split_applies(gc))
+		return false;
+
+	uint32_t split = traditional_split_at(gc, edge, x, y);
+	if (!split)
+		return false; /* outer edge: does nothing for a snapped window */
+
+	server.grab_trad_split = (int32_t)split;
+	server.cursor_mode = CurResize;
+	wlr_cursor_set_xcursor(server.cursor, server.cursor_manager,
+						   split == TRAD_SPLIT_COL ? "col-resize"
+												   : "row-resize");
+	server.grab_pointer_x = server.cursor->x;
+	server.grab_pointer_y = server.cursor->y;
+	return true;
+}
+
+/* Drag the split line: every snapped window touching it follows, coalesced
+ * once per frame like the other resize paths. */
+void traditional_split_resize(Client *gc) {
+	Monitor *m = gc ? gc->mon : NULL;
+	if (!m || m->isoverview || server.grab_trad_split == TRAD_SPLIT_NONE)
+		return;
+	if (m->last_resize_frame == m->frame_serial)
+		return;
+	m->last_resize_frame = m->frame_serial;
+
+	uint32_t tag = get_mon_curtag(m);
+	float *ratio = NULL;
+	float usable = 1.0f;
+	int32_t ie = server.enable_gaps;
+	int32_t oh = ie ? m->gappoh : 0, ov = ie ? m->gappov : 0;
+	int32_t ih = ie ? m->gappih : 0, iv = ie ? m->gappiv : 0;
+	if (server.grab_trad_split == TRAD_SPLIT_COL) {
+		ratio = &m->pertag->trad_col[tag];
+		/* The ratio applies to the same span the zone geometry uses:
+		 * usable width minus the outer gaps and the inner gap. */
+		usable = m->w.width - 2 * oh - ih * ie;
+	} else if (server.grab_trad_split == TRAD_SPLIT_LEFT_ROW) {
+		ratio = &m->pertag->trad_left_row[tag];
+		usable = m->w.height - 2 * ov - iv * ie;
+	} else if (server.grab_trad_split == TRAD_SPLIT_RIGHT_ROW) {
+		ratio = &m->pertag->trad_right_row[tag];
+		usable = m->w.height - 2 * ov - iv * ie;
+	} else {
+		return;
+	}
+	if (usable <= 0)
+		return;
+
+	if (!server.start_drag_window) {
+		server.drag_begin_cursor_x = server.cursor->x;
+		server.drag_begin_cursor_y = server.cursor->y;
+		server.start_drag_window = true;
+		server.grab_trad_old_ratio = *ratio;
+		return;
+	}
+
+	int32_t dx = server.cursor->x - server.drag_begin_cursor_x;
+	int32_t dy = server.cursor->y - server.drag_begin_cursor_y;
+	float delta = server.grab_trad_split == TRAD_SPLIT_COL
+					  ? (float)dx / usable
+					  : (float)dy / usable;
+
+	float new_ratio = server.grab_trad_old_ratio + delta;
+	/* No zone may get narrower or shorter than 10% of the usable area. */
+	new_ratio = fmaxf(0.1f, fminf(0.9f, new_ratio));
+	if (new_ratio == *ratio)
+		return;
+	*ratio = new_ratio;
+
+	arrange(m, false, false);
+}
+
+/* ------------------------------------------------------------------ */
+/* Ratios                                                              */
+/* ------------------------------------------------------------------ */
+
+static bool traditional_has_snapped(Monitor *m, uint32_t tag) {
+	Client *c = NULL;
+	wl_list_for_each(c, &server.clients, link) {
+		if (c->iskilling || c->isminimized || c->mon != m)
+			continue;
+		if (!(c->tags & m->tagset[m->seltags]))
+			continue;
+		if (c->trad_zone != TRAD_NONE)
+			return true;
+	}
+	(void)tag;
+	return false;
+}
+
+/* When the last snapped window of a monitor-and-tag is gone (floated,
+ * closed or moved), its ratios go back to 0.5. Skipped while a grab is
+ * alive so an unsnap-and-resnap drag keeps the ratios. */
+void traditional_check_ratios(Monitor *m, uint32_t tag) {
+	if (!m || !m->pertag || server.grab_client)
+		return;
+	if (traditional_has_snapped(m, tag))
+		return;
+	m->pertag->trad_col[tag] = 0.5f;
+	m->pertag->trad_left_row[tag] = 0.5f;
+	m->pertag->trad_right_row[tag] = 0.5f;
+}
+
+/* ------------------------------------------------------------------ */
+/* Sync on layout changes                                              */
+/* ------------------------------------------------------------------ */
+
+void traditional_sync_view(Monitor *m) {
+	static int32_t syncing;
+	Client *c = NULL;
+
+	if (syncing || !m || m->iscleanuping || !m->pertag || m->isoverview ||
+		!m->wlr_output->enabled)
+		return;
+
+	uint32_t tag = get_mon_curtag(m);
+
+	if (m->pertag->ltidxs[tag]->id == TRADITIONAL) {
+		/* Every ordinary visible window floats; maximized and fullscreen
+		 * windows keep their state and stay covered as they are. */
+		wl_list_for_each(c, &server.clients, link) {
+			if (c->mon != m || c->iskilling || !VISIBLEON(c, m))
+				continue;
+			if (c->isminimized || c->isfullscreen || c->ismaximizescreen)
+				continue;
+			if (c == server.grab_client || c->drag_to_tile)
+				continue;
+			if (!c->isfloating) {
+				c->trad_floated = true;
+				syncing++;
+				client_set_floating(c, 1, false);
+				syncing--;
+			}
+			if (c->trad_zone == TRAD_NONE && c->float_geom.width > 0 &&
+				c->float_geom.height > 0)
+				c->trad_float_geom = c->float_geom;
+		}
+		/* A window keeps its zone only when no other window blocks it
+		 * (moved-in windows whose zone is taken here float instead). */
+		wl_list_for_each(c, &server.clients, link) {
+			if (c->mon != m || c->iskilling || c->isminimized ||
+				!VISIBLEON(c, m) || c->trad_zone == TRAD_NONE)
+				continue;
+			uint32_t mask = traditional_zone_mask(c->trad_zone);
+			Client *o = NULL;
+			wl_list_for_each(o, &server.clients, link) {
+				if (o == c || o->mon != m || o->iskilling ||
+					o->isminimized || !VISIBLEON(o, m) ||
+					o->trad_zone == TRAD_NONE)
+					continue;
+				if (traditional_zone_mask(o->trad_zone) & mask) {
+					traditional_float_window(c);
+					break;
+				}
+			}
+		}
+		traditional_check_ratios(m, tag);
+	} else {
+		/* Left `traditional`: snapped windows and windows floated only by
+		 * `traditional` join the tiling; their zones are forgotten. */
+		wl_list_for_each(c, &server.clients, link) {
+			if (c->mon != m || c->iskilling || !VISIBLEON(c, m))
+				continue;
+			if (!c->trad_floated && c->trad_zone == TRAD_NONE)
+				continue;
+			c->trad_floated = false;
+			c->trad_zone = TRAD_NONE;
+			if (c->isfloating && c != server.grab_client) {
+				syncing++;
+				client_set_floating(c, 0, false);
+				syncing--;
+			}
+		}
+		traditional_check_ratios(m, tag);
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Arrange                                                             */
+/* ------------------------------------------------------------------ */
+
+void traditional(Monitor *m) {
+	uint32_t tag = get_mon_curtag(m);
+	Client *c = NULL;
+
+	wl_list_for_each(c, &server.clients, link) {
+		if (c->mon != m || c->iskilling || c->isminimized ||
+			!VISIBLEON(c, m))
+			continue;
+		/* Floating windows are left alone; maximized and fullscreen
+		 * windows are handled by their own paths (reset_maximizescreen_-
+		 * size and the fullscreen resize). */
+		if (c->trad_zone == TRAD_NONE || c->isfloating == 0 ||
+			c->ismaximizescreen || c->isfullscreen)
+			continue;
+		struct wlr_box box;
+		traditional_zone_geometry(m, tag, c->trad_zone, &box);
+		resize(c, box, (ResizeOpts){.interact = 0});
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Live preview (monitor-owned)                                        */
+/* ------------------------------------------------------------------ */
+
+void traditional_show_preview(Monitor *m, int32_t zone) {
+	if (!m)
+		return;
+	if (zone == TRAD_NONE) {
+		traditional_hide_preview(m);
+		return;
+	}
+	if (!m->trad_preview) {
+		m->trad_preview = wlr_scene_rect_create(server.layers[LyrFloat], 0, 0,
+												config.dropcolor);
+		wlr_scene_node_set_enabled(&m->trad_preview->node, false);
+	}
+	struct wlr_box box;
+	if (zone == TRAD_MAX) {
+		/* Same box client_set_maximize_screen uses. */
+		box.x = m->w.x + m->gappoh;
+		box.y = m->w.y + m->gappov;
+		box.width = m->w.width - 2 * m->gappoh;
+		box.height = m->w.height - 2 * m->gappov;
+	} else {
+		traditional_zone_geometry(m, get_mon_curtag(m), zone, &box);
+	}
+	wlr_scene_rect_set_color(m->trad_preview, config.dropcolor);
+	wlr_scene_node_set_position(&m->trad_preview->node, box.x, box.y);
+	wlr_scene_rect_set_size(m->trad_preview,
+							box.width > 0 ? box.width : 0,
+							box.height > 0 ? box.height : 0);
+	wlr_scene_node_raise_to_top(&m->trad_preview->node);
+	wlr_scene_node_set_enabled(&m->trad_preview->node, true);
+}
+
+void traditional_hide_preview(Monitor *m) {
+	if (m && m->trad_preview && m->trad_preview->node.enabled)
+		wlr_scene_node_set_enabled(&m->trad_preview->node, false);
+}
+
+/* Hide the preview everywhere except `keep` (NULL hides them all), so a
+ * preview can never be stranded on a monitor the drag has left. */
+void traditional_hide_previews(Monitor *keep) {
+	Monitor *m = NULL;
+	wl_list_for_each(m, &server.monitors, link) {
+		if (m != keep)
+			traditional_hide_preview(m);
+	}
+}
