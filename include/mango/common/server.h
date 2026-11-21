@@ -136,6 +136,9 @@ struct MangoServer {
 	uint32_t hover_resize_edge;
 	bool hover_resize_floating;
 	bool grab_is_border_resize;			   /* grab started by a border click */
+	bool grab_was_maximized;			   /* grab started on a maximized window */
+	struct wlr_box grab_float_geom;		   /* float_geom saved for a maximized grab */
+	int32_t grab_iscustomsize;			   /* iscustomsize saved for a maximized grab */
 	int32_t grab_offset_x, grab_offset_y;  /* client-relative */
 	double grab_pointer_x, grab_pointer_y; /* pointer at grab start */
 	int32_t drag_begin_cursor_x, drag_begin_cursor_y; /* client-relative */
