@@ -13,6 +13,7 @@
 #include "mango/manage/misc.h"
 #include "mango/manage/monitor.h"
 #include "mango/switcher/switcher.h"
+#include "mango/draw/window-menu.h"
 #include "mango/workspace_overview/workspace_overview.h"
 #include <wlr/backend/libinput.h>
 #include <wlr/interfaces/wlr_keyboard.h>
@@ -764,6 +765,14 @@ void handle_keyboard_key(struct wl_listener *listener, void *data) {
 	} else {
 		// Avoids normal bindings affecting a bare mode-key binding.
 		server.last_hold_keycode = keycode;
+	}
+
+	/* An open window menu takes Escape, arrows and Enter. */
+	if (window_menu_is_active() && !server.session_locked &&
+		event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+		for (i = 0; i < nsyms; i++)
+			if (window_menu_handle_key(syms[i]))
+				return;
 	}
 
 	for (i = 0; i < nsyms; i++)

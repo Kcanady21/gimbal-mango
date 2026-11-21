@@ -574,9 +574,12 @@ void mango_jump_label_node_set_focus(MangoJumpLabel *node, bool focused) {
 		return;
 	node->focused = focused;
 	if (node->cached_text) {
+		/* update() frees cached_text before copying the new text, so pass
+		 * it a copy (local fix: was a use-after-free). */
+		char *text = g_strdup(node->cached_text);
 		mango_jump_label_node_update(
-			node, node->cached_text,
-			node->cached_scale > 0.0f ? node->cached_scale : 1.0f);
+			node, text, node->cached_scale > 0.0f ? node->cached_scale : 1.0f);
+		g_free(text);
 	}
 }
 
