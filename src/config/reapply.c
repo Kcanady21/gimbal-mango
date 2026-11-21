@@ -432,6 +432,9 @@ void reapply_master(void) {
 void tag_slot_set_defaults(Monitor *m, uint32_t tag) {
 	m->pertag->nmasters[tag] = config.default_nmaster;
 	m->pertag->mfacts[tag] = config.default_mfact;
+	m->pertag->trad_col[tag] = 0.5f;
+	m->pertag->trad_left_row[tag] = 0.5f;
+	m->pertag->trad_right_row[tag] = 0.5f;
 	m->pertag->config_ltidxs[tag] = &layouts[0];
 	m->pertag->scroller_default_proportion[tag] =
 		config.scroller_default_proportion;
