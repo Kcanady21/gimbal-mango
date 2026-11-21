@@ -98,7 +98,7 @@ static bool traditional_side_empty(Monitor *m, int32_t side) {
 	return true;
 }
 
-static void traditional_clamp_to_monitor(Monitor *m, struct wlr_box *box) {
+void traditional_clamp_to_monitor(Monitor *m, struct wlr_box *box) {
 	if (!m || box->width <= 0 || box->height <= 0)
 		return;
 	if (box->width > m->m.width)
@@ -279,6 +279,8 @@ void traditional_drag_begin(Client *c) {
 		return;
 	if (!traditional_is_active(c->mon))
 		return;
+	server.grab_trad_origin =
+		(c->trad_zone != TRAD_NONE) || c->trad_floated;
 	server.grab_trad_unsnap_zone =
 		(c->trad_zone != TRAD_NONE) ? c->trad_zone : 0;
 }
