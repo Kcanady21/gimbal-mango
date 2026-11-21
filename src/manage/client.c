@@ -2902,6 +2902,9 @@ void handle_client_request_maximize(struct wl_listener *listener, void *data) {
 	}
 }
 
+#define WINDOW_MENU_W 240
+#define WINDOW_MENU_H 230
+
 /* Right-click on a client-drawn title bar: focus the window and show a
  * Close/Maximize/Minimize menu via an external helper. */
 void handle_client_show_window_menu(struct wl_listener *listener, void *data) {
@@ -2911,7 +2914,26 @@ void handle_client_show_window_menu(struct wl_listener *listener, void *data) {
 		return;
 
 	client_focus(c, 1);
-	spawn_shell(&(Arg){.v = "mango-window-menu"});
+
+	/* Open the menu at the pointer, in the output's coordinates (wofi
+	 * places its layer surface relative to the output). Keep it on screen. */
+	Monitor *m = c->mon;
+	int32_t x = (int32_t)server.cursor->x - m->m.x;
+	int32_t y = (int32_t)server.cursor->y - m->m.y;
+	int32_t max_x = m->m.width - WINDOW_MENU_W;
+	int32_t max_y = m->m.height - WINDOW_MENU_H;
+	if (x > max_x)
+		x = max_x;
+	if (y > max_y)
+		y = max_y;
+	if (x < 0)
+		x = 0;
+	if (y < 0)
+		y = 0;
+
+	char cmd[64];
+	snprintf(cmd, sizeof(cmd), "mango-window-menu %d %d", x, y);
+	spawn_shell(&(Arg){.v = cmd});
 }
 
 void handle_client_request_minimize(struct wl_listener *listener, void *data) {
