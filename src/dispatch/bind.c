@@ -937,6 +937,7 @@ int32_t restore_minimized(const Arg *arg) {
 	c->is_in_scratchpad = 0;
 	c->isfloating_before_scratchpad = 0;
 	c->isnamedscratchpad = 0;
+	c->user_minimized = false;
 	client_pending_minimized_state(c, 0);
 	c->iscustomsize = 0;
 

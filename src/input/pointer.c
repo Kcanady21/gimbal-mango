@@ -20,6 +20,7 @@
 #include "mango/manage/tab.h"
 #include "mango/overview/overview.h"
 #include "mango/switcher/switcher.h"
+#include "mango/draw/window-menu.h"
 #include "mango/workspace_overview/workspace_overview.h"
 #include <scenefx/types/wlr_scene.h>
 #include <wlr/backend/libinput.h>
@@ -962,6 +963,25 @@ static uint32_t tiled_shared_edges(Client *c, uint32_t cand) {
 	return shared;
 }
 
+/* True when (x, y) is on c's border strip (the area outside its content but
+ * inside its frame), where a right-click opens the window menu. */
+static bool pointer_on_client_border(Client *c, double x, double y) {
+	if (!c || !c->scene || !c->scene->node.enabled || c->bw <= 0)
+		return false;
+	if (client_is_unmanaged(c) || ISFULLSCREEN(c))
+		return false;
+	if (!c->mon || c->mon->isoverview || !VISIBLEON(c, c->mon))
+		return false;
+
+	const struct wlr_box *g = &c->geom;
+	if (x < g->x || x >= g->x + g->width || y < g->y || y >= g->y + g->height)
+		return false;
+
+	int32_t t = MANGO_MAX((int32_t)c->bw, client_resize_grab(c));
+	return x < g->x + t || x >= g->x + g->width - t || y < g->y + t ||
+		   y >= g->y + g->height - t;
+}
+
 static uint32_t client_resize_edge_at(Client *c, struct wlr_surface *surface,
 									  double x, double y) {
 	if (!c || !c->scene || !c->scene->node.enabled)
@@ -1358,6 +1378,8 @@ void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
 	}
 
 	/* Find the client under the pointer and send the event along. */
+	window_menu_motion(server.cursor->x, server.cursor->y);
+
 	node_at_point(server.cursor->x, server.cursor->y, &surface, &c, NULL, &bar,
 				  &sx, &sy);
 	Monitor *drop_monitor =
@@ -1736,6 +1758,9 @@ bool pointer_process_button_press(struct wlr_pointer_button_event *event) {
 		if (server.session_locked)
 			break;
 
+		if (window_menu_handle_button(event->button, true))
+			return true;
+
 		if (switcher_is_active() &&
 			(event->button == BTN_LEFT || event->button == BTN_RIGHT)) {
 			Client *switcher_c =
@@ -1822,6 +1847,14 @@ bool pointer_process_button_press(struct wlr_pointer_button_event *event) {
 			return true;
 		}
 
+		/* Right-click on a tab or group bar: window menu for that window. */
+		if (bar && bar->node_data && event->button == BTN_RIGHT &&
+			!CLEANMASK(keyboard_hard_modifiers())) {
+			window_menu_open((Client *)bar->node_data, server.cursor->x,
+							 server.cursor->y);
+			return true;
+		}
+
 		// handle click on tile node
 		client_handle_decorate_click(bar);
 
@@ -1841,6 +1874,13 @@ bool pointer_process_button_press(struct wlr_pointer_button_event *event) {
 					server.grab_button = event->button;
 				return true;
 			}
+		}
+
+		/* Right-click on a window's border: window menu for that window. */
+		if (event->button == BTN_RIGHT && c && !bar &&
+			pointer_on_client_border(c, server.cursor->x, server.cursor->y)) {
+			window_menu_open(c, server.cursor->x, server.cursor->y);
+			return true;
 		}
 
 		/* Don't send the press to the surface that a bar/tab click switched

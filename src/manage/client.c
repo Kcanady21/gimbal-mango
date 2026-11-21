@@ -7,6 +7,7 @@
 #include "mango/common/util.h"
 #include "mango/dispatch/bind.h"
 #include "mango/draw/title-message-bar.h"
+#include "mango/draw/window-menu.h"
 #include "mango/ext-protocol/foreign-toplevel.h"
 #include "mango/ext-protocol/text-input.h"
 #include "mango/input/keyboard.h"
@@ -2640,6 +2641,7 @@ void handle_client_unmap(struct wl_listener *listener, void *data) {
 	c->iskilling = 1;
 	client_drag_card_cancel(c);
 	switcher_remove_client(c);
+	window_menu_client_gone(c);
 	struct ScrollerStackNode *target_node =
 		c->mon ? find_scroller_node(
 					 c->mon->pertag->scroller_state[get_client_tag_idx(c)], c)
@@ -2850,6 +2852,7 @@ void handle_client_destroy(struct wl_listener *listener, void *data) {
 	}
 	switcher_remove_client(c);
 	workspace_overview_client_removed(c);
+	window_menu_client_gone(c);
 	pointer_client_destroyed(c);
 	client_tag_states_remove(c);
 	free(c);
@@ -2885,11 +2888,8 @@ void handle_client_request_maximize(struct wl_listener *listener, void *data) {
 	}
 }
 
-#define WINDOW_MENU_W 240
-#define WINDOW_MENU_H 230
-
-/* Right-click on a client-drawn title bar: focus the window and show a
- * Close/Maximize/Minimize menu via an external helper. */
+/* Right-click on a client-drawn title bar (xdg_toplevel.show_window_menu):
+ * focus the window and open Mango's window menu at the pointer. */
 void handle_client_show_window_menu(struct wl_listener *listener, void *data) {
 	Client *c = wl_container_of(listener, c, show_menu);
 
@@ -2897,26 +2897,7 @@ void handle_client_show_window_menu(struct wl_listener *listener, void *data) {
 		return;
 
 	client_focus(c, 1);
-
-	/* Open the menu at the pointer, in the output's coordinates (wofi
-	 * places its layer surface relative to the output). Keep it on screen. */
-	Monitor *m = c->mon;
-	int32_t x = (int32_t)server.cursor->x - m->m.x;
-	int32_t y = (int32_t)server.cursor->y - m->m.y;
-	int32_t max_x = m->m.width - WINDOW_MENU_W;
-	int32_t max_y = m->m.height - WINDOW_MENU_H;
-	if (x > max_x)
-		x = max_x;
-	if (y > max_y)
-		y = max_y;
-	if (x < 0)
-		x = 0;
-	if (y < 0)
-		y = 0;
-
-	char cmd[64];
-	snprintf(cmd, sizeof(cmd), "mango-window-menu %d %d", x, y);
-	spawn_shell(&(Arg){.v = cmd});
+	window_menu_open(c, server.cursor->x, server.cursor->y);
 }
 
 void handle_client_request_minimize(struct wl_listener *listener, void *data) {
@@ -3263,6 +3244,11 @@ void client_active(Client *c) {
 
 	if (!c->mon && !client_group_swap_focus(c))
 		return;
+
+	if (c->isminimized && c->user_minimized) {
+		restore_user_minimized(c);
+		return;
+	}
 
 	if (c->is_in_scratchpad) {
 		bool visible =
@@ -3801,6 +3787,9 @@ void set_minimized(Client *c) {
 	if (!c || !c->mon || c == server.grab_client)
 		return;
 
+	/* A window that wasn't already a scratchpad is being minimized, not
+	 * hidden as a scratchpad: bringing it back restores it as it was. */
+	c->user_minimized = !c->is_in_scratchpad;
 	if (!c->is_in_scratchpad)
 		c->isfloating_before_scratchpad = c->isfloating;
 
@@ -3823,9 +3812,44 @@ void set_minimized(Client *c) {
 	wl_list_insert(&server.clients, &c->link); // Inserts it at the tail.
 }
 
+/* Bring back a minimized window in its pre-minimize tiled/floating state,
+ * on the current tag of its monitor (like restore_minimized). Without this,
+ * dock activation went through the scratchpad path and left it floating. */
+void restore_user_minimized(Client *c) {
+	if (!c || !c->mon || c->iskilling)
+		return;
+
+	bool floating = c->isfloating_before_scratchpad;
+
+	c->user_minimized = false;
+	c->is_in_scratchpad = 0;
+	c->isnamedscratchpad = 0;
+	c->isfloating_before_scratchpad = 0;
+	client_pending_minimized_state(c, 0);
+	c->iscustomsize = 0;
+
+	c->tags = c->mon->tagset[c->mon->seltags];
+	c->oldtags = c->tags;
+	c->is_pending_open_animation = true;
+
+	client_set_floating(c, floating, true);
+	client_reparent_group(c);
+	client_update_border_color(c);
+	arrange(c->mon, false, false);
+	clear_other_fullscreen_on_tag(c);
+	client_focus(c, 1);
+	if (c->foreign_toplevel)
+		wlr_foreign_toplevel_handle_v1_set_activated(c->foreign_toplevel, true);
+}
+
 void unminimize(Client *c) {
 	if (!c || !c->mon)
 		return;
+
+	if (c->isminimized && c->user_minimized) {
+		restore_user_minimized(c);
+		return;
+	}
 
 	if (SCRATCHPAD_SHOWN(c)) {
 		client_pending_minimized_state(c, 0);
