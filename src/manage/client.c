@@ -2166,6 +2166,8 @@ void handle_new_xdg_toplevel(struct wl_listener *listener, void *data) {
 		   handle_client_request_maximize);
 	LISTEN(&toplevel->events.request_minimize, &c->minimize,
 		   handle_client_request_minimize);
+	LISTEN(&toplevel->events.request_move, &c->move,
+		   handle_client_request_move);
 	LISTEN(&toplevel->events.request_show_window_menu, &c->show_menu,
 		   handle_client_show_window_menu);
 	LISTEN(&toplevel->events.set_title, &c->set_title, handle_client_set_title);
@@ -2842,8 +2844,10 @@ void handle_client_destroy(struct wl_listener *listener, void *data) {
 	wl_list_remove(&c->fullscreen.link);
 	wl_list_remove(&c->maximize.link);
 	wl_list_remove(&c->minimize.link);
-	if (c->type == XDGShell)
+	if (c->type == XDGShell) {
 		wl_list_remove(&c->show_menu.link);
+		wl_list_remove(&c->move.link);
+	}
 #ifdef XWAYLAND
 	if (c->type != XDGShell) {
 		wl_list_remove(&c->activate.link);
@@ -2903,6 +2907,29 @@ void handle_client_request_maximize(struct wl_listener *listener, void *data) {
 	} else {
 		client_set_maximize_screen(c, 0, true);
 	}
+}
+
+/* Drag on a client-drawn title bar (xdg_toplevel.move): start the same
+ * interactive move as Super+drag, but only when the request's serial matches
+ * the button press the client is holding (xdg-shell requires this check). */
+void handle_client_request_move(struct wl_listener *listener, void *data) {
+	struct wlr_xdg_toplevel_move_event *event = data;
+	Client *c = wl_container_of(listener, c, move);
+
+	if (!c || c->iskilling || !c->mon || c->mon->isoverview ||
+		client_is_parked(c) || client_is_unmanaged(c))
+		return;
+
+	if (c->isfullscreen)
+		return;
+
+	if (!wlr_seat_validate_pointer_grab_serial(server.seat, client_surface(c),
+											   event->serial))
+		return;
+
+	client_focus(c, 1);
+	pointer_begin_move_resize(c, CurMove, server.cursor->x, server.cursor->y,
+							  0);
 }
 
 /* Right-click on a client-drawn title bar (xdg_toplevel.show_window_menu):
@@ -3658,6 +3685,7 @@ void client_set_fullscreen(
 	if (c->mon->isoverview)
 		return;
 
+	int32_t old_fullscreen = c->isfullscreen;
 	c->isfullscreen = fullscreen;
 
 	client_notify_fullscreen(c, fullscreen);
@@ -3680,7 +3708,11 @@ void client_set_fullscreen(
 
 	} else {
 		c->bw = c->no_border ? 0 : config.borderpx;
-		if (c->isfloating)
+		/* Only re-float when actually leaving fullscreen. A stray
+		 * unset_fullscreen request for an already-floating window must not
+		 * go through client_set_floating: that would wipe the maximize
+		 * state (GTK clients send defensive unset_fullscreen requests). */
+		if (c->isfloating && old_fullscreen)
 			client_set_floating_internal(c, 1, false, false);
 	}
 
