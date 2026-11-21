@@ -55,6 +55,11 @@ void traditional_handle_drop(Client *c);
 /* togglefloating / window-menu Float on a snapped window unsnaps it; on an
  * ordinary floating window in `traditional` it does nothing. */
 bool traditional_toggle_floating(Client *c);
+/* Restoring a minimized window (dock, foreign-toplevel, overview pick): a
+ * window pushed out of a zone, or a snapped window minimized by hand, comes
+ * back into `zone` on the `traditional` view of `tag` using the same drop
+ * rules. TRAD_MAX means it must come back maximized. */
+void traditional_after_restore(Client *c, int32_t zone, uint32_t tag);
 /* Live drop preview, owned by the monitor. */
 void traditional_show_preview(Monitor *m, int32_t zone);
 void traditional_hide_preview(Monitor *m);
