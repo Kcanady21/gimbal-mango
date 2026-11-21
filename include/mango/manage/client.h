@@ -162,6 +162,8 @@ struct Client {
 	int32_t animation_type_close;
 	int32_t is_in_scratchpad;
 	int32_t isfloating_before_scratchpad;
+	/* minimized as a window (not a hidden scratchpad); restores tiled */
+	bool user_minimized;
 	int32_t iscustomsize;
 	int32_t iscustompos;
 	int32_t iscustom_scroller_proportion;
@@ -443,6 +445,7 @@ void client_set_maximize_screen(Client *c, int32_t maximizescreen,
 void reset_maximizescreen_size(Client *c);
 void set_minimized(Client *c);
 void unminimize(Client *c);
+void restore_user_minimized(Client *c);
 void exit_scroller_stack(Client *c);
 void clear_visible_fullscreen_and_maximize_screen_state(Monitor *m);
 
