@@ -1160,6 +1160,7 @@ bool pointer_begin_move_resize(Client *gc, uint32_t mode, double x, double y,
 	}
 	server.grab_trad_unsnap_zone = 0;
 	server.grab_trad_split = TRAD_SPLIT_NONE;
+	server.grab_trad_origin = false;
 
 	/* Grabbing the inner edge of a snapped window resizes the split line
 	 * (border grabs and Super+right-drag alike); outer edges do nothing. */
@@ -1180,6 +1181,10 @@ bool pointer_begin_move_resize(Client *gc, uint32_t mode, double x, double y,
 			server.grab_offset_x = (int32_t)(x - gc->geom.x);
 			server.grab_offset_y = (int32_t)(y - gc->geom.y);
 		} else {
+			/* Remember the tiled geometry: a drop onto a `traditional`
+			 * view without a usable saved float size falls back to it. */
+			if (!gc->isfloating)
+				server.grab_tile_geom = gc->geom;
 			client_drag_begin(gc, x, y);
 		}
 		wlr_cursor_set_xcursor(server.cursor, server.cursor_manager, "grab");
@@ -1268,6 +1273,10 @@ void pointer_end_grab_client(bool follow_pointer) {
 	bool trad_split = server.grab_trad_split != TRAD_SPLIT_NONE;
 	server.grab_trad_split = TRAD_SPLIT_NONE;
 	server.grab_trad_unsnap_zone = 0;
+	/* The first motion unsnaps the window and clears `trad_zone`; keep the
+	 * grabbed window's `traditional` origin from grab start. */
+	bool trad_grab_origin = server.grab_trad_origin;
+	server.grab_trad_origin = false;
 	traditional_hide_previews(NULL);
 
 	/* A split-line resize leaves the window snapped; nothing to settle. */
@@ -1321,13 +1330,69 @@ void pointer_end_grab_client(bool follow_pointer) {
 	server.grab_client = NULL;
 	server.grab_button = 0;
 	server.start_drag_window = false;
-	if (move_grab)
-		client_drag_restore_state(gc);
+	Monitor *tm = server.selected_monitor;
+	bool tm_trad = tm && traditional_is_active(tm);
+	/* A snapped window, or one floated only by `traditional`, from grab
+	 * start (the first motion already unsnapped it). */
+	bool trad_origin = !gc->drag_to_tile && trad_grab_origin;
+
+	if (move_grab) {
+		/* Gimbal: a tiled window dropped on a `traditional` view becomes a
+		 * float there, so its pre-drag fullscreen state is dropped. */
+		if (gc->drag_to_tile && config.drag_tile_to_tile && tm_trad) {
+			gc->drag_state_saved = false;
+			gc->drag_was_fullscreen = false;
+			gc->drag_was_maximizescreen = false;
+		} else {
+			client_drag_restore_state(gc);
+		}
+	}
 	if (gc->drag_to_tile && config.drag_tile_to_tile) {
+		if (tm_trad) {
+			/* A tiled window dropped onto a `traditional` view becomes a
+			 * floating window of that view and goes through the zone rules.
+			 * Use a sensible size (the saved float size when it has one,
+			 * else the tiled size, clamped to 90%), centred under the
+			 * pointer so a drop outside the zones floats where it was
+			 * dropped. */
+			gc->drag_to_tile = false;
+			gc->trad_floated = true;
+			struct wlr_box box = gc->drag_tile_float_backup_geom;
+			if (box.width <= 0 || box.height <= 0) {
+				box = server.grab_tile_geom;
+				if (box.width <= 0 || box.height <= 0)
+					box = gc->geom;
+			}
+			int32_t maxw = tm->m.width * 9 / 10;
+			int32_t maxh = tm->m.height * 9 / 10;
+			if (box.width > maxw)
+				box.width = maxw;
+			if (box.height > maxh)
+				box.height = maxh;
+			if (box.width <= 0 || box.height <= 0) {
+				box.width = tm->m.width / 2;
+				box.height = tm->m.height / 2;
+			}
+			box.x = (int32_t)round(server.cursor->x) - box.width / 2;
+			box.y = (int32_t)round(server.cursor->y) - box.height / 2;
+			traditional_clamp_to_monitor(tm, &box);
+			gc->trad_float_geom = box;
+			gc->float_geom = box;
+			gc->trad_zone = TRAD_NONE;
+			gc->iscustomsize = 1;
+			resize(gc, box, (ResizeOpts){.interact = 0});
+			traditional_handle_drop(gc);
+		} else {
+			client_drag_place_tile(gc);
+			gc->float_geom = gc->drag_tile_float_backup_geom;
+		}
+	} else if (trad_origin && tm && !tm_trad) {
+		/* A `traditional` window dropped on a tiling view tiles there, even
+		 * on an empty monitor. Its last floating size stays in float_geom. */
+		gc->trad_zone = TRAD_NONE;
+		gc->trad_floated = false;
 		client_drag_place_tile(gc);
-		gc->float_geom = gc->drag_tile_float_backup_geom;
 	} else if (was_maximized) {
-		Monitor *tm = server.selected_monitor;
 		int32_t zone = tm ? traditional_zone_at(tm, server.cursor->x,
 												server.cursor->y)
 						  : TRAD_NONE;
@@ -1557,16 +1622,58 @@ void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
 		if (traditional_drag_unsnap_pending())
 			traditional_drag_unsnap(server.grab_client, server.cursor->x,
 									server.cursor->y);
-		client_drag_motion(server.grab_client, server.cursor->x,
-						   server.cursor->y, wsov_drop_target);
+		Client *closet_drop_client = NULL;
+		Client *target = NULL;
+		if (server.grab_client->drag_to_tile && !wsov_drop_target)
+			target = client_drag_group_bar_target_at(
+				server.cursor->x, server.cursor->y, server.grab_client);
+		server.drop_to_group = target != NULL;
+		Monitor *pm = monitor_at_point(server.cursor->x, server.cursor->y);
+		bool over_trad = pm && traditional_is_active(pm);
+		/* A snapped window, or one floated only by `traditional`, is on
+		 * its way to a tiling view: show the tile drop target there. */
+		bool trad_to_tile = !server.grab_client->drag_to_tile &&
+							server.grab_trad_origin;
+		/* Over a `traditional` view the zone preview replaces the tile drop
+		 * target; moving back over a tiling view restores it. */
+		if (wsov_drop_target)
+			closet_drop_client = NULL;
+		else if (!over_trad &&
+			((config.drag_tile_to_tile && server.grab_client->drag_to_tile) ||
+			 trad_to_tile))
+			closet_drop_client =
+				target ? target
+					   : client_drag_find_closest_tiled(server.grab_client);
+		else
+			closet_drop_client = target;
+
+		if (closet_drop_client && server.drop_client &&
+			closet_drop_client != server.drop_client) {
+			server.drop_client->enable_drop_area_draw = false;
+			client_set_drop_area(server.drop_client);
+			server.drop_client = closet_drop_client;
+			server.drop_client->enable_drop_area_draw = true;
+			client_set_drop_area(server.drop_client);
+		} else if (closet_drop_client) {
+			server.drop_client = closet_drop_client;
+			server.drop_client->enable_drop_area_draw = true;
+			client_set_drop_area(server.drop_client);
+		} else if (!wsov_drop_target && server.drop_client) {
+			server.drop_client->enable_drop_area_draw = false;
+			client_set_drop_area(server.drop_client);
+			server.drop_client = NULL;
+		}
+		/* Move the card (or the window itself) under the pointer. */
+		client_drag_move(server.grab_client, server.cursor->x,
+						 server.cursor->y, wsov_drop_target);
 		/* Live zone preview of the `traditional` layout, owned by the
 		 * monitor under the pointer. Shown for a dragged float and for a
 		 * maximized grab (edge, corner and top zones); every other
 		 * monitor's preview is hidden so none is stranded there. */
-		bool preview_ok = (server.grab_client->isfloating &&
-						   !server.grab_client->drag_to_tile) ||
-						  server.grab_was_maximized;
-		Monitor *pm = monitor_at_point(server.cursor->x, server.cursor->y);
+		bool preview_ok =
+			(server.grab_client->isfloating &&
+			 !server.grab_client->drag_to_tile) ||
+			server.grab_client->drag_to_tile || server.grab_was_maximized;
 		traditional_hide_previews(pm);
 		if (preview_ok && pm && traditional_is_active(pm))
 			traditional_show_preview(

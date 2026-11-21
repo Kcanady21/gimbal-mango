@@ -35,6 +35,8 @@ bool traditional_is_active(Monitor *m);
 int32_t traditional_zone_at(Monitor *m, double x, double y);
 void traditional_zone_geometry(Monitor *m, uint32_t tag, int32_t zone,
 							   struct wlr_box *out);
+/* Clamp a floating box onto the monitor. */
+void traditional_clamp_to_monitor(Monitor *m, struct wlr_box *box);
 /* Called from arrange(): floats windows when the view enters `traditional`,
  * untiles traditionally-floated windows when it leaves, resolves zone
  * conflicts and resets a tag's ratios once its last snapped window is gone. */

@@ -471,8 +471,7 @@ void client_drag_card_cancel(Client *c) {
 	request_fresh_all_monitors();
 }
 
-static Client *client_drag_group_bar_target_at(double x, double y,
-											   Client *ignore) {
+Client *client_drag_group_bar_target_at(double x, double y, Client *ignore) {
 	/* Borrow the transparency flag so the dragged window cannot swallow the
 	 * hit test aimed at the bar underneath it. */
 	bool scene_hit = false, bar_hit = false;
@@ -534,6 +533,10 @@ void client_drag_update_wsov_drop_area(Client *c, double x, double y) {
 	}
 }
 
+static void client_drag_wsov_hook(Client *c, double x, double y,
+								  bool wsov_drop_target);
+static void client_drag_move_card(Client *c, double x, double y);
+
 void client_drag_motion(Client *c, double x, double y, bool wsov_drop_target) {
 	if (!c || server.cursor_mode != CurMove)
 		return;
@@ -552,8 +555,7 @@ void client_drag_motion(Client *c, double x, double y, bool wsov_drop_target) {
 			closest = target;
 	}
 
-	if (c->drag_card_tree)
-		workspace_overview_handle_normal_drag_motion(x, y);
+	client_drag_wsov_hook(c, x, y, wsov_drop_target);
 
 	if (!wsov_drop_target && closest && server.drop_client &&
 		closest != server.drop_client) {
@@ -572,6 +574,32 @@ void client_drag_motion(Client *c, double x, double y, bool wsov_drop_target) {
 		server.drop_client = NULL;
 	}
 
+	client_drag_move_card(c, x, y);
+}
+
+/* local: the move half of client_drag_motion, without its drop-target
+ * choice, so a caller with its own drop rules (`traditional`, the title
+ * bar's hover-to-group) can move the card the same way. */
+void client_drag_move(Client *c, double x, double y, bool wsov_drop_target) {
+	if (!c || server.cursor_mode != CurMove)
+		return;
+
+	c->iscustomsize = 1;
+	client_drag_wsov_hook(c, x, y, wsov_drop_target);
+	client_drag_move_card(c, x, y);
+}
+
+static void client_drag_wsov_hook(Client *c, double x, double y,
+								  bool wsov_drop_target) {
+	/* Upstream (b450a9f4) keeps every drag card in LyrSpecialOverlay and
+	 * calls this for any card. A maximized drag starts without a card
+	 * (`traditional`), so a workspace-overview drop target still counts on
+	 * its own; the handler only touches the card when there is one. */
+	if (wsov_drop_target || c->drag_card_tree)
+		workspace_overview_handle_normal_drag_motion(x, y);
+}
+
+static void client_drag_move_card(Client *c, double x, double y) {
 	if (client_drag_card_active(c)) {
 		struct wlr_box card_geometry = c->drag_card_geom;
 		card_geometry.x = (int32_t)round(x) - server.grab_offset_x;
