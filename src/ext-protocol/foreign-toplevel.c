@@ -43,6 +43,11 @@ void handle_foreign_minimize_request(struct wl_listener *listener, void *data) {
 		return;
 	}
 
+	if (c->isminimized && !event->minimized && c->user_minimized) {
+		restore_user_minimized(c);
+		return;
+	}
+
 	if (c->isminimized && !event->minimized) {
 		c->is_in_scratchpad = 0;
 		c->isnamedscratchpad = 0;
