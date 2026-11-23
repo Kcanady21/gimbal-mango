@@ -462,6 +462,8 @@ void handle_popup_destroy(struct wl_listener *listener, void *data) {
 		wl_list_remove(&popup->commit.link);
 		popup->commit.notify = NULL;
 	}
+	if (popup->client)
+		wl_list_remove(&popup->link);
 	if (server.selected_monitor && server.selected_monitor->sel)
 		client_focus(server.selected_monitor->sel, 1);
 	free(popup);
@@ -490,14 +492,34 @@ void handle_popup_commit(struct wl_listener *listener, void *data) {
 		goto cleanup_popup_commit;
 	}
 
+	/* An xdg_popup lives in its owner's scene tree. Raise that whole tree so
+	 * a popup that overhangs a neighbouring tile is drawn above the
+	 * neighbour's surface and border, not just above its own window. */
+	Client *c = NULL;
+	LayerSurface *l = NULL;
+	int32_t type = toplevel_from_wlr_surface(wlr_popup->base->surface, &c, &l);
+	if (type == XDGShell && c && c->scene)
+		wlr_scene_node_raise_to_top(&c->scene->node);
+
 	wlr_scene_node_raise_to_top(wlr_popup->parent->data);
 
-	wlr_popup->base->surface->data =
+	struct wlr_scene_tree *scene =
 		wlr_scene_xdg_surface_create(wlr_popup->parent->data, wlr_popup->base);
+	wlr_popup->base->surface->data = scene;
 
 	popup->wlr_popup = wlr_popup;
 
 	should_destroy = popup_unconstrain(popup);
+
+	/* Track toplevel popups so they follow their window's visibility
+	 * (overview cards, hidden surfaces). Layer-shell popups keep their
+	 * current handling. */
+	if (!should_destroy && type == XDGShell && c) {
+		popup->client = c;
+		popup->scene = scene;
+		wl_list_insert(&c->popups, &popup->link);
+		client_update_visibility(c);
+	}
 
 cleanup_popup_commit:
 
