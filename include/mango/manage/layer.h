@@ -44,6 +44,9 @@ typedef struct LayerSurface {
 typedef struct Popup {
 	uint32_t type; // must at first in struct
 	struct wlr_xdg_popup *wlr_popup;
+	struct wlr_scene_tree *scene; /* tree created for this popup */
+	Client *client;				  /* owning toplevel (XDG popups only) */
+	struct wl_list link;		  /* Client::popups */
 	struct wl_listener destroy;
 	struct wl_listener commit;
 	struct wl_listener reposition;

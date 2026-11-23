@@ -1951,7 +1951,12 @@ bool client_step_focus_animation(Client *c, double linear_progress) {
 }
 
 void client_set_unfocused_opacity_animation(Client *c) {
-	wlr_scene_node_raise_to_top(&c->border->node);
+	/* Raising the border is fine for a normal unfocused window, but it
+	 * would cut a line across a popup that is still open. */
+	if (client_has_open_popup(c))
+		wlr_scene_node_lower_to_bottom(&c->border->node);
+	else
+		wlr_scene_node_raise_to_top(&c->border->node);
 	if (!config.animations) {
 		client_update_border_color(c);
 		return;
