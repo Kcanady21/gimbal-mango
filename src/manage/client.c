@@ -2154,6 +2154,7 @@ void handle_new_xdg_toplevel(struct wl_listener *listener, void *data) {
 	wl_list_init(&c->wayland_scale_surfaces);
 	c->surface.xdg = toplevel->base;
 	c->bw = config.borderpx;
+	wl_list_init(&c->popups);
 
 	LISTEN(&toplevel->base->surface->events.commit, &c->commit,
 		   handle_client_commit);
@@ -2879,6 +2880,14 @@ void handle_client_destroy(struct wl_listener *listener, void *data) {
 	window_menu_client_gone(c);
 	pointer_client_destroyed(c);
 	client_tag_states_remove(c);
+
+	/* A popup can outlive its toplevel briefly. Detach it so its destroy
+	 * handler cannot touch this client or its (soon freed) list head. */
+	Popup *popup, *tmp;
+	wl_list_for_each_safe(popup, tmp, &c->popups, link) {
+		wl_list_remove(&popup->link);
+		popup->client = NULL;
+	}
 	free(c);
 }
 
@@ -4608,6 +4617,16 @@ void client_update_visibility(Client *c) {
 
 	if (c->scene_surface && c->scene_surface->node.enabled != surface_show)
 		wlr_scene_node_set_enabled(&c->scene_surface->node, surface_show);
+
+	/* Popups are separate children of c->scene, so disabling scene_surface
+	 * is not enough: hide them with the real window as well (overview,
+	 * hidden or tab-out surfaces). */
+	Popup *popup;
+	wl_list_for_each(popup, &c->popups, link) {
+		if (popup->scene &&
+			popup->scene->node.enabled != surface_show)
+			wlr_scene_node_set_enabled(&popup->scene->node, surface_show);
+	}
 }
 
 void client_pending_force_kill(Client *c) {
@@ -4799,10 +4818,13 @@ void client_check_tab_node_visible(Client *c) {
 	}
 }
 
-void client_raise_group(Client *c) {
-	if (!c || !c->mon)
-		return;
+bool client_has_open_popup(Client *c) {
+	if (!c || c->type != XDGShell || !c->surface.xdg)
+		return false;
+	return !wl_list_empty(&c->surface.xdg->popups);
+}
 
+static void client_raise_group_tree(Client *c) {
 	Client *cur = client_group_head(c);
 	while (cur) {
 		if (cur->group_bar) {
@@ -4810,6 +4832,24 @@ void client_raise_group(Client *c) {
 		}
 		wlr_scene_node_raise_to_top(&cur->scene->node);
 		cur = cur->group_next;
+	}
+}
+
+void client_raise_group(Client *c) {
+	if (!c || !c->mon)
+		return;
+
+	client_raise_group_tree(c);
+
+	/* A focus lift can put a neighbour back over a popup that is still
+	 * open (focus changes, tag switches, leaving the overview). Keep the
+	 * popup's client on top; its own internal order is untouched. */
+	Client *it;
+	wl_list_for_each(it, &server.clients, link) {
+		if (it != c && it->mon && !it->mon->isoverview &&
+			client_has_open_popup(it) &&
+			client_group_head(c) != client_group_head(it))
+			client_raise_group_tree(it);
 	}
 }
 
@@ -5258,6 +5298,7 @@ void handle_new_xwayland_surface(struct wl_listener *listener, void *data) {
 	c->animation_type_close = ANIM_TYPE_UNSET;
 	c->surface.xwayland = xsurface;
 	c->type = X11;
+	wl_list_init(&c->popups);
 	/* Listen to the various events it can emit */
 	LISTEN(&xsurface->events.associate, &c->associate,
 		   handle_xwayland_surface_associate);
