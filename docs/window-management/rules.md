@@ -72,6 +72,7 @@ window_rule_once=Parameter:Values,Parameter:Values,app_id:Values,title:Values
 | `focused_opacity` | integer | `0` / `1` | Window focused opacity |
 | `unfocused_opacity` | integer | `0` / `1` | Window unfocused opacity |
 | `allow_csd` | integer | `0` / `1` | Allow client side decoration |
+| `group_bar` | integer | `0` / `1` | Force the compositor title bar off/on for this window. Without it the bar follows the decoration negotiation (and grouped windows always keep it). |
 | `confine_pointer` | integer | `0` / `1` | While this window is focused and visible, force the cursor to stay inside it (does not require the client to use the pointer constraints protocol) |
 
 > **Tip:** For detailed visual effects configuration, see the [Window Effects](/wm/visuals/effects) page for blur, shadows, and opacity settings.
