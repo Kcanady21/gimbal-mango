@@ -159,7 +159,8 @@ static void client_drag_card_destroy_nodes(Client *c) {
 	c->need_output_flush = false;
 }
 
-static void client_drag_begin_floating(Client *c) {
+/* local: not static, the title bar's un-maximize drag uses it too. */
+void client_drag_begin_floating(Client *c) {
 	c->drag_to_tile = true;
 	exit_scroller_stack(c);
 	client_set_floating(c, 1, false);
@@ -672,9 +673,7 @@ void client_drag_motion_wsov(double x, double y) {
 }
 
 bool client_drag_finish_on_group(Client *c, double x, double y) {
-	/* local: a title-bar drag of a floating window may join a group too. */
-	if (!c || server.cursor_mode != CurMove ||
-		!(c->drag_to_tile || c->drag_from_bar))
+	if (!c || server.cursor_mode != CurMove || !c->drag_to_tile)
 		return false;
 
 	Client *target = client_drag_group_bar_target_at(x, y, c);
@@ -687,7 +686,6 @@ bool client_drag_finish_on_group(Client *c, double x, double y) {
 	server.cursor_mode = CurNormal;
 	server.start_drag_window = false;
 	c->drag_to_tile = false;
-	c->drag_from_bar = false;
 	if (server.drop_client) {
 		server.drop_client->enable_drop_area_draw = false;
 		client_set_drop_area(server.drop_client);

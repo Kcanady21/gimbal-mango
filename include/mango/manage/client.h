@@ -88,6 +88,10 @@ struct Client {
 	struct wlr_scene_rect *overview_card_shield;
 	struct wlr_scene_tree *overview_scene_surface;
 	MangoJumpLabel *jump_label_node;
+	/* Hover-to-group drop indicator: a drop_color fill over the frame and
+	 * a centred "Group" label. */
+	struct wlr_scene_rect *group_drop_area;
+	MangoJumpLabel *group_drop_label;
 	MangoDimNode *dim_node;
 	struct wl_list link;
 	struct wl_list flink;
@@ -511,6 +515,8 @@ void client_tile_resize(Client *c, struct wlr_box geo, int32_t interact);
 uint32_t generate_client_id(void);
 void client_pending_force_kill(Client *c);
 void client_add_jump_label_node(Client *c);
+void client_add_group_drop_indicator(Client *c);
+void client_group_drop_indicator(Client *c, bool show);
 uint32_t client_target_layer(Client *c);
 void client_sync_layer(Client *c);
 void client_add_group_bar(Client *c);

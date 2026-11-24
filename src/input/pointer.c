@@ -2,6 +2,7 @@
 #include "mango/animation/client.h"
 #include "mango/common/input-event-codes.h"
 #include "mango/common/log.h"
+#include "mango/common/scene_node.h"
 #include "mango/common/server.h"
 #include "mango/common/util.h"
 #include "mango/dispatch/bind.h"
@@ -1142,8 +1143,12 @@ bool pointer_begin_move_resize(Client *gc, uint32_t mode, double x, double y,
 	server.grab_button = 0;
 	server.grab_is_border_resize = edge != 0;
 	/* A maximized window keeps its maximize state across the drag; only
-	 * fullscreen windows stay undraggable. */
+	 * fullscreen windows stay undraggable. A move grab un-maximizes once it
+	 * actually moves, so the window follows the pointer as a float. */
 	server.grab_was_maximized = gc->ismaximizescreen != 0;
+	server.grab_was_floating = gc->isfloating != 0;
+	server.grab_unmaximize_pending =
+		server.grab_was_maximized && mode == CurMove;
 	/* A maximized drag writes the maximized box into float_geom on every
 	 * motion; keep the real floating geometry so Restore and a later
 	 * togglefloating still work after the drag. */
@@ -1251,6 +1256,8 @@ void pointer_end_grab_client(bool follow_pointer) {
 			server.cursor->y != server.grab_pointer_y;
 	if (server.cursor_mode == CurMove)
 		client_drag_card_finish(gc);
+	pointer_group_drop_cancel();
+	server.grab_unmaximize_pending = false;
 	/* A plain click on a resize border must not snap the window; every other
 	 * grab keeps snapping as before, even when the pointer never moved. */
 	border_resize = server.grab_is_border_resize;
@@ -1392,7 +1399,7 @@ void pointer_end_grab_client(bool follow_pointer) {
 			client_set_maximize_screen(gc, 1, true);
 		}
 	} else if (!border_resize || moved) {
-		if (server.selected_monitor && !server.drop_to_group &&
+		if (server.selected_monitor &&
 			traditional_is_active(server.selected_monitor))
 			traditional_handle_drop(gc);
 		else
@@ -1408,6 +1415,204 @@ void pointer_end_grab_client(bool follow_pointer) {
 		client_set_drop_area(server.drop_client);
 		server.drop_client = NULL;
 	}
+}
+
+/* The window under the dragged one, ignoring the drag itself. Whether the
+ * pointer is over its body, its border or its bar does not matter. */
+static Client *client_at_point_ignoring(double x, double y, Client *ignore) {
+	bool scene_hit = false, bar_hit = false;
+	Client *c = NULL;
+	MangoBarDecoration *bar = NULL;
+
+	/* Borrow the transparency flag so the dragged window cannot swallow the
+	 * hit test aimed at the window underneath it. */
+	if (ignore) {
+		scene_hit = mango_scene_node_get_ignore_hit(&ignore->scene->node);
+		mango_scene_node_set_ignore_hit(&ignore->scene->node, true);
+		if (ignore->group_bar) {
+			bar_hit = mango_scene_node_get_ignore_hit(
+				&ignore->group_bar->scene->node);
+			mango_scene_node_set_ignore_hit(&ignore->group_bar->scene->node,
+											true);
+		}
+	}
+
+	node_at_point(x, y, NULL, &c, NULL, &bar, NULL, NULL);
+
+	if (ignore) {
+		mango_scene_node_set_ignore_hit(&ignore->scene->node, scene_hit);
+		if (ignore->group_bar)
+			mango_scene_node_set_ignore_hit(&ignore->group_bar->scene->node,
+											bar_hit);
+	}
+
+	Client *owner = c ? c
+					  : (bar && bar->node_data ? (Client *)bar->node_data
+											   : NULL);
+	if (!owner)
+		return NULL;
+	if (ignore && client_group_head(owner) == client_group_head(ignore))
+		return NULL;
+
+	Client *active = client_group_active(owner);
+	if (!active || active == ignore || client_is_unmanaged(active) ||
+		active->iskilling || !active->mon || active->mon->isoverview)
+		return NULL;
+	return active;
+}
+
+/* A `traditional` snap strip or corner owns the pointer: the dwell does not
+ * count and the drop snaps instead of grouping. */
+static bool group_drop_in_snap_zone(void) {
+	Monitor *m = monitor_at_point(server.cursor->x, server.cursor->y);
+	return m && traditional_is_active(m) &&
+		   traditional_zone_at(m, server.cursor->x, server.cursor->y) !=
+			   TRAD_NONE;
+}
+
+void pointer_group_drop_cancel(void) {
+	if (server.group_drop_armed && server.group_drop_candidate)
+		client_group_drop_indicator(server.group_drop_candidate, false);
+	server.group_drop_armed = false;
+	server.group_drop_candidate = NULL;
+	server.group_drop_at = 0;
+	if (server.group_drop_timer)
+		wl_event_source_timer_update(server.group_drop_timer, 0);
+}
+
+static void group_drop_hide_previews(void) {
+	if (server.drop_client) {
+		server.drop_client->enable_drop_area_draw = false;
+		client_set_drop_area(server.drop_client);
+		server.drop_client = NULL;
+	}
+	traditional_hide_previews(NULL);
+}
+
+static int group_drop_timer_cb(void *data) {
+	server.group_drop_at = 0;
+	if (!config.group_drop_hover_ms || server.cursor_mode != CurMove ||
+		!server.grab_client || !server.group_drop_candidate) {
+		pointer_group_drop_cancel();
+		return 0;
+	}
+
+	Client *cand = server.group_drop_candidate;
+	Client *now =
+		client_at_point_ignoring(server.cursor->x, server.cursor->y,
+								 server.grab_client);
+	if (now != cand || group_drop_in_snap_zone()) {
+		pointer_group_drop_cancel();
+		return 0;
+	}
+
+	/* Armed: the whole candidate is the drop target. The normal tile and
+	 * zone previews give way to the indicator. */
+	server.group_drop_armed = true;
+	client_group_drop_indicator(cand, true);
+	group_drop_hide_previews();
+	return 0;
+}
+
+static void group_drop_update(Client *drag) {
+	if (!drag || server.cursor_mode != CurMove || drag->isfullscreen ||
+		!config.group_drop_hover_ms) {
+		pointer_group_drop_cancel();
+		return;
+	}
+	if (group_drop_in_snap_zone()) {
+		pointer_group_drop_cancel();
+		return;
+	}
+
+	Client *cand = client_at_point_ignoring(server.cursor->x,
+											server.cursor->y, drag);
+	if (cand == server.group_drop_candidate)
+		return;
+
+	pointer_group_drop_cancel();
+	if (!cand)
+		return;
+
+	server.group_drop_candidate = cand;
+	uint32_t delay = (uint32_t)config.group_drop_hover_ms;
+	server.group_drop_at = get_now_in_ms() + delay;
+	if (!server.group_drop_timer) {
+		server.group_drop_timer = wl_event_loop_add_timer(
+			server.event_loop, group_drop_timer_cb, NULL);
+	}
+	if (server.group_drop_timer)
+		wl_event_source_timer_update(server.group_drop_timer, (int32_t)delay);
+}
+
+/* A maximized window that starts moving restores to its pre-maximize size
+ * under the pointer, then follows it like any other floating drag. */
+static void group_drop_unmaximize(Client *c) {
+	if (!c || !server.grab_unmaximize_pending)
+		return;
+	server.grab_unmaximize_pending = false;
+
+	bool was_floating = server.grab_was_floating;
+	struct wlr_box restore = server.grab_float_geom;
+	if (restore.width <= 0 || restore.height <= 0)
+		restore = c->float_geom;
+	if (restore.width <= 0 || restore.height <= 0)
+		restore = c->geom;
+	int32_t old_x = server.grab_offset_x;
+
+	int32_t bar_h = client_group_bar_inset(c);
+	if (bar_h <= 0)
+		bar_h = (int32_t)config.group_bar_height;
+	if (bar_h <= 0)
+		bar_h = 1;
+
+	/* client_set_maximize_screen refuses to touch the grab client, and an
+	 * internal focus pass during it must not run the CurMove block. Suspend
+	 * the grab for the call and restore it afterwards. */
+	Client *saved_grab = server.grab_client;
+	int32_t saved_mode = (int32_t)server.cursor_mode;
+	server.grab_client = NULL;
+	server.cursor_mode = CurNormal;
+	client_set_maximize_screen(c, 0, false);
+	server.grab_client = saved_grab;
+	server.cursor_mode = (uint32_t)saved_mode;
+
+	if (restore.width > 0 && restore.height > 0) {
+		c->float_geom = restore;
+		c->geom = restore;
+	}
+	if (!was_floating) {
+		/* A tiled window goes back to tiling on drop, as a tiled drag. */
+		server.grab_tile_geom = c->geom;
+		client_drag_begin_floating(c);
+	} else {
+		client_set_floating(c, 1, false);
+		resize(c, c->float_geom, (ResizeOpts){.interact = 1});
+	}
+	c->iscustomsize = 1;
+
+	int32_t rel_x = old_x < 0 ? 0 : old_x;
+	if (rel_x > c->geom.width - 1)
+		rel_x = c->geom.width - 1;
+	int32_t rel_y = server.grab_offset_y < 0 ? 0 : server.grab_offset_y;
+	if (rel_y > bar_h - 1)
+		rel_y = bar_h - 1;
+	server.grab_offset_x = rel_x;
+	server.grab_offset_y = rel_y;
+
+	/* From here on it drags like any other window: on upstream's drag card,
+	 * at its restored size, with the pointer on its bar. */
+	struct wlr_box card = {
+		.x = (int32_t)round(server.cursor->x) - rel_x,
+		.y = (int32_t)round(server.cursor->y) - rel_y,
+		.width = c->geom.width,
+		.height = c->geom.height,
+	};
+	client_drag_card_begin(c, &card);
+
+	server.grab_was_maximized = false;
+	server.grab_iscustomsize = 1;
+	c->need_output_flush = true;
 }
 
 void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
@@ -1615,71 +1820,99 @@ void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
 
 	/* If we are currently grabbing the mouse, handle and return */
 	if (server.cursor_mode == CurMove) {
+		if (!server.grab_client) {
+			/* An internal focus pass can run while a grab is being
+			 * rewritten (a maximized window un-maximizing). */
+			server.cursor_mode = CurNormal;
+			return;
+		}
 		/* A grab that started on a snapped window unsnaps with the first
 		 * motion: the saved floating size goes under the pointer. */
 		if (traditional_drag_unsnap_pending())
 			traditional_drag_unsnap(server.grab_client, server.cursor->x,
 									server.cursor->y);
+
+		/* A maximized window restores once it actually moves: at once for a
+		 * bar drag (that grab only starts after 5 px), after 5 px for a
+		 * Super+drag that began on the press. */
+		if (server.grab_unmaximize_pending) {
+			bool past = server.grab_client->drag_from_bar;
+			if (!past) {
+				double ddx = server.cursor->x - server.grab_pointer_x;
+				double ddy = server.cursor->y - server.grab_pointer_y;
+				past = ddx * ddx + ddy * ddy >= 25.0;
+			}
+			if (past)
+				group_drop_unmaximize(server.grab_client);
+		}
+
+		/* Hover-to-group replaces upstream's drop-on-bar join. */
 		Client *closet_drop_client = NULL;
-		Client *target = NULL;
-		if ((server.grab_client->drag_to_tile ||
-			 server.grab_client->drag_from_bar) &&
-			!wsov_drop_target)
-			target = client_drag_group_bar_target_at(
-				server.cursor->x, server.cursor->y, server.grab_client);
-		server.drop_to_group = target != NULL;
+		server.drop_to_group = false;
+		if (wsov_drop_target)
+			pointer_group_drop_cancel();
+		else
+			group_drop_update(server.grab_client);
+
 		Monitor *pm = monitor_at_point(server.cursor->x, server.cursor->y);
 		bool over_trad = pm && traditional_is_active(pm);
 		/* A snapped window, or one floated only by `traditional`, is on
 		 * its way to a tiling view: show the tile drop target there. */
 		bool trad_to_tile = !server.grab_client->drag_to_tile &&
 							server.grab_trad_origin;
-		/* Over a `traditional` view the zone preview replaces the tile drop
-		 * target; moving back over a tiling view restores it. */
-		if (wsov_drop_target)
-			closet_drop_client = NULL;
-		else if (!over_trad &&
-			((config.drag_tile_to_tile && server.grab_client->drag_to_tile) ||
-			 trad_to_tile))
-			closet_drop_client =
-				target ? target
-					   : client_drag_find_closest_tiled(server.grab_client);
-		else
-			closet_drop_client = target;
+		if (server.group_drop_armed) {
+			/* Grouping owns the drop: no tile preview, no zone preview. */
+			group_drop_hide_previews();
+		} else {
+			/* Over a `traditional` view the zone preview replaces the tile
+			 * drop target; moving back over a tiling view restores it. */
+			if (wsov_drop_target)
+				closet_drop_client = NULL;
+			else if (!over_trad &&
+				((config.drag_tile_to_tile &&
+				  server.grab_client->drag_to_tile) ||
+				 trad_to_tile))
+				closet_drop_client =
+					client_drag_find_closest_tiled(server.grab_client);
+			else
+				closet_drop_client = NULL;
 
-		if (closet_drop_client && server.drop_client &&
-			closet_drop_client != server.drop_client) {
-			server.drop_client->enable_drop_area_draw = false;
-			client_set_drop_area(server.drop_client);
-			server.drop_client = closet_drop_client;
-			server.drop_client->enable_drop_area_draw = true;
-			client_set_drop_area(server.drop_client);
-		} else if (closet_drop_client) {
-			server.drop_client = closet_drop_client;
-			server.drop_client->enable_drop_area_draw = true;
-			client_set_drop_area(server.drop_client);
-		} else if (!wsov_drop_target && server.drop_client) {
-			server.drop_client->enable_drop_area_draw = false;
-			client_set_drop_area(server.drop_client);
-			server.drop_client = NULL;
+			if (closet_drop_client && server.drop_client &&
+				closet_drop_client != server.drop_client) {
+				server.drop_client->enable_drop_area_draw = false;
+				client_set_drop_area(server.drop_client);
+				server.drop_client = closet_drop_client;
+				server.drop_client->enable_drop_area_draw = true;
+				client_set_drop_area(server.drop_client);
+			} else if (closet_drop_client) {
+				server.drop_client = closet_drop_client;
+				server.drop_client->enable_drop_area_draw = true;
+				client_set_drop_area(server.drop_client);
+			} else if (!wsov_drop_target && server.drop_client) {
+				server.drop_client->enable_drop_area_draw = false;
+				client_set_drop_area(server.drop_client);
+				server.drop_client = NULL;
+			}
+			/* Live zone preview of the `traditional` layout, owned by the
+			 * monitor under the pointer. Shown for a dragged float and for
+			 * a maximized grab (edge, corner and top zones); every other
+			 * monitor's preview is hidden so none is stranded there. */
+			bool preview_ok =
+				(server.grab_client->isfloating &&
+				 !server.grab_client->drag_to_tile) ||
+				server.grab_client->drag_to_tile ||
+				server.grab_was_maximized;
+			traditional_hide_previews(pm);
+			if (preview_ok && pm && traditional_is_active(pm))
+				traditional_show_preview(
+					pm, traditional_zone_at(pm, server.cursor->x,
+											server.cursor->y));
+			else if (pm)
+				traditional_hide_preview(pm);
 		}
 		/* Move the card (or the window itself) under the pointer. */
 		client_drag_move(server.grab_client, server.cursor->x,
 						 server.cursor->y, wsov_drop_target);
-		/* Live zone preview of the `traditional` layout, owned by the
-		 * monitor under the pointer. Shown for a dragged float and for a
-		 * maximized grab (edge, corner and top zones); every other
-		 * monitor's preview is hidden so none is stranded there. */
-		bool preview_ok =
-			(server.grab_client->isfloating &&
-			 !server.grab_client->drag_to_tile) ||
-			server.grab_client->drag_to_tile || server.grab_was_maximized;
-		traditional_hide_previews(pm);
-		if (preview_ok && pm && traditional_is_active(pm))
-			traditional_show_preview(
-				pm, traditional_zone_at(pm, server.cursor->x, server.cursor->y));
-		else if (pm)
-			traditional_hide_preview(pm);
 		return;
 	} else if (server.cursor_mode == CurResize) {
 		if (server.grab_trad_split != TRAD_SPLIT_NONE) {
@@ -2108,7 +2341,7 @@ bool pointer_process_button_press(struct wlr_pointer_button_event *event) {
 
 			client_handle_decorate_click(bar);
 
-			uint32_t now = event->time_msec;
+			uint32_t now = get_now_in_ms();
 			bool double_click =
 				server.group_bar_last_click_bar == bar &&
 				now >= server.group_bar_last_click_ms &&
@@ -2254,14 +2487,47 @@ bool pointer_process_button_press(struct wlr_pointer_button_event *event) {
 		}
 
 		server.group_bar_drag_pending = false;
-		server.drop_to_group = false;
 		server.group_bar_drag_client = NULL;
 		if (bar_click_client)
 			client_group_bar_schedule_hide(bar_click_client);
-		if (server.cursor_mode == CurMove && server.grab_client &&
-			client_drag_finish_on_group(server.grab_client, server.cursor->x,
-										server.cursor->y))
-			return true;
+		if (server.cursor_mode == CurMove && server.grab_client) {
+			Client *jc = server.grab_client;
+			/* A bar drag begins after 5 px; a Super+drag may release just
+			 * after crossing the same threshold. Settle a pending restore. */
+			if (server.grab_unmaximize_pending) {
+				double ddx = server.cursor->x - server.grab_pointer_x;
+				double ddy = server.cursor->y - server.grab_pointer_y;
+				if (jc->drag_from_bar || ddx * ddx + ddy * ddy >= 25.0)
+					group_drop_unmaximize(jc);
+				else
+					server.grab_unmaximize_pending = false;
+			}
+
+			Client *target = server.group_drop_armed
+								 ? client_at_point_ignoring(
+									   server.cursor->x, server.cursor->y, jc)
+								 : NULL;
+			if (target && target == server.group_drop_candidate) {
+				pointer_group_drop_cancel();
+				client_drag_card_finish(jc);
+				server.grab_client = NULL;
+				server.grab_button = 0;
+				server.cursor_mode = CurNormal;
+				server.start_drag_window = false;
+				jc->drag_to_tile = false;
+				jc->drag_from_bar = false;
+				group_drop_hide_previews();
+				traditional_hide_previews(NULL);
+				client_group_join(jc, target);
+				/* A hidden candidate bar comes back for the joined strip,
+				 * then follows the normal autohide timer. */
+				client_group_bar_set_shown(target, true, true);
+				client_group_bar_schedule_hide(target);
+				mango_seat_pointer_clear_focus(server.seat);
+				return true;
+			}
+			pointer_group_drop_cancel();
+		}
 		/* If you released any buttons, we exit interactive move/resize mode. */
 		if (!server.session_locked && server.cursor_mode != CurNormal &&
 			server.cursor_mode != CurPressed) {
