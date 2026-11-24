@@ -12,6 +12,8 @@
 void window_menu_open(Client *c, double lx, double ly);
 void window_menu_close(void);
 bool window_menu_is_active(void);
+/* The window the menu is open for, or NULL. */
+Client *window_menu_client(void);
 /* Returns true when the menu consumed the button event. */
 bool window_menu_handle_button(uint32_t button, bool pressed);
 void window_menu_motion(double lx, double ly);

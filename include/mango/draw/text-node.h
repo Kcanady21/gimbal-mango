@@ -133,6 +133,40 @@ typedef struct MangoBarDecoration {
 	float close_cached_scale;
 	bool close_cached_hover;
 	bool close_cached_valid;
+
+	/* Title bar (GroupBar) style: no outline, translucent tint, three
+	 * line-art buttons, focused-segment overlay and edge-aware rounding. */
+	bool titlebar;
+	bool titlebar_minmax;
+	struct wlr_scene_rect *focus_overlay;
+	bool focus_overlay_enabled;
+	float focus_overlay_color[4];
+	/* Top corner radii: the border's inner ones at this segment's outer
+	 * ends, 0 for a square corner. */
+	int32_t titlebar_radius_left;
+	int32_t titlebar_radius_right;
+	/* The strip shows `target_height` rows of a bar laid out `content_height`
+	 * tall, starting `clip_top` rows down: the slide and the monitor edges
+	 * hide the rest. `frame_height` is the window interior's height; the
+	 * tint is drawn that tall so its top corners match the border's. */
+	int32_t clip_top;
+	int32_t content_height;
+	int32_t frame_height;
+	struct wlr_scene_buffer *min_buffer;
+	struct mango_text_buffer *min_texture;
+	struct wlr_scene_buffer *max_buffer;
+	struct mango_text_buffer *max_texture;
+	int32_t hover_button;	/* 0 min, 1 max, 2 close, -1 none */
+	int32_t pressed_button; /* same values, -1 none */
+	bool maximized;
+	int32_t titlebar_cached_size;
+	float titlebar_cached_scale;
+	float titlebar_cached_fg[4];
+	bool titlebar_cached_focused;
+	bool titlebar_cached_maximized;
+	bool titlebar_cached_valid[3];
+	bool titlebar_cached_hover[3];
+	bool titlebar_cached_pressed[3];
 } MangoBarDecoration;
 
 void mango_text_global_finish(void);
@@ -175,6 +209,32 @@ void mango_bar_decoration_set_close_color(MangoBarDecoration *node,
 void mango_bar_decoration_set_close_hover(MangoBarDecoration *node, bool hover);
 bool mango_bar_decoration_close_contains(MangoBarDecoration *node, double lx,
 										 double ly);
+
+/* Title-bar style (GroupBar only; tab bar and title message bar keep their
+ * existing look). */
+void mango_bar_decoration_set_titlebar(MangoBarDecoration *node, bool titlebar);
+void mango_bar_decoration_set_tint(MangoBarDecoration *node,
+								   const float color[4]);
+void mango_bar_decoration_set_title_font(MangoBarDecoration *node,
+										 const char *font_desc);
+void mango_bar_decoration_set_minmax(MangoBarDecoration *node, bool enabled);
+/* Positions and crops the title bar for one frame. */
+void mango_bar_decoration_set_view(MangoBarDecoration *node, int32_t width,
+									   int32_t visible_height, int32_t clip_top,
+									   int32_t content_height,
+									   int32_t frame_height, int32_t left_radius,
+									   int32_t right_radius);
+void mango_bar_decoration_set_hover_button(MangoBarDecoration *node,
+										   int32_t button);
+void mango_bar_decoration_set_pressed_button(MangoBarDecoration *node,
+											 int32_t button);
+void mango_bar_decoration_set_maximized(MangoBarDecoration *node,
+										bool maximized);
+void mango_bar_decoration_set_focus_overlay(MangoBarDecoration *node,
+											bool enabled,
+											const float color[4]);
+int32_t mango_bar_decoration_button_at(MangoBarDecoration *node, double lx,
+									   double ly);
 
 void mango_jump_label_node_apply_config(MangoJumpLabel *node,
 										const DecorateDrawData *data);

@@ -584,10 +584,8 @@ void client_draw_tabbar(Client *c, struct ivec2 offsets) {
 		anchor = c->geom;
 
 	int32_t tab_x = anchor.x;
-	int32_t group_h =
-		client_wants_group_bar(c) ? (int32_t)config.group_bar_height : 0;
-	/* Tab strip sits above the group strip when both are present. */
-	int32_t tab_y = anchor.y - (int32_t)config.tab_bar_height - group_h;
+	/* Tab strip sits above the frame; the title bar is now inside it. */
+	int32_t tab_y = anchor.y - (int32_t)config.tab_bar_height;
 	int32_t tw = anchor.width;
 	int32_t th = (int32_t)config.tab_bar_height;
 

@@ -288,6 +288,10 @@ void free_config(void) {
 		free((void *)config.groupbardata.font_desc);
 		config.groupbardata.font_desc = NULL;
 	}
+	if (config.group_bar_title_font) {
+		free(config.group_bar_title_font);
+		config.group_bar_title_font = NULL;
+	}
 
 	if (config.tabbardata.font_desc) {
 		free((void *)config.tabbardata.font_desc);

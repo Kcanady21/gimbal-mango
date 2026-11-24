@@ -153,6 +153,18 @@ struct MangoServer {
 	Client *group_bar_drag_client;
 	double group_bar_drag_x, group_bar_drag_y;
 	MangoBarDecoration *group_bar_hover;
+	int32_t group_bar_hover_button;
+	MangoBarDecoration *group_bar_pressed_bar;
+	int32_t group_bar_pressed_button;
+	MangoBarDecoration *group_bar_last_click_bar;
+	uint32_t group_bar_last_click_ms;
+	double group_bar_last_click_x, group_bar_last_click_y;
+	bool group_bar_double_click_suppress;
+	/* Title bar autohide and slide timers, shared by every bar: each fires
+	 * at the nearest deadline among them and holds no client. */
+	struct wl_event_source *group_bar_hide_timer;
+	struct wl_event_source *group_bar_reveal_timer;
+	struct wl_event_source *group_bar_slide_timer;
 	bool drop_to_group;
 
 	/* Outputs / monitors */
