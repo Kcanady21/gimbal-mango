@@ -1122,15 +1122,6 @@ void client_set_drop_area(Client *c) {
 		return;
 	}
 
-	if (server.drop_to_group && server.drop_client == c) {
-		if (!first_draw && c->drop_direction == UNDIR)
-			return;
-		c->drop_direction = UNDIR;
-		wlr_scene_node_set_position(&c->droparea->node, bw, bw);
-		wlr_scene_rect_set_size(c->droparea, client_width, client_height);
-		return;
-	}
-
 	/* Fullscreen and maximized windows accept a drop as one whole target,
 	 * matching workspace overview's drop behavior. */
 	if (c->isfullscreen || c->ismaximizescreen) {

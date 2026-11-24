@@ -579,6 +579,7 @@ typedef struct {
 	int32_t group_bar_reveal_delay_ms;
 	int32_t group_bar_reveal_px;
 	int32_t group_bar_slide_ms;
+	int32_t group_drop_hover_ms;
 	float scratchpad_width_ratio;
 	float scratchpad_height_ratio;
 	float special_dim;
