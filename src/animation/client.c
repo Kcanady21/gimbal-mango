@@ -82,7 +82,17 @@ struct ivec2 compute_edge_offsets(Client *c) {
 
 void client_actual_size(Client *c, int32_t *width, int32_t *height) {
 	*width = c->animation.current.width - 2 * (int32_t)c->bw;
-	*height = c->animation.current.height - 2 * (int32_t)c->bw;
+	*height = c->animation.current.height - 2 * (int32_t)c->bw -
+			  client_group_bar_inset(c);
+}
+
+static struct fx_corner_radii client_surface_corner_location(Client *c) {
+	struct fx_corner_radii corners = set_client_corner_location(c);
+	if (client_group_bar_inset(c) > 0) {
+		corners.top_left = 0;
+		corners.top_right = 0;
+	}
+	return corners;
 }
 void set_rect_size(struct wlr_scene_rect *rect, int32_t width, int32_t height) {
 	wlr_scene_rect_set_size(rect, GEZERO(width), GEZERO(height));
@@ -354,7 +364,7 @@ void buffer_set_effect(Client *c, BufferData data) {
 		data.corner_location = corner_radii_none();
 
 	if (config.blur && !c->no_blur)
-		wlr_scene_blur_set_corner_radii(c->blur, data.corner_location);
+		wlr_scene_blur_set_corner_radii(c->blur, set_client_corner_location(c));
 
 	/* Overview cards get rounded corners directly. */
 	if (c->ov_card_tree) {
@@ -388,7 +398,8 @@ void client_draw_shadow(Client *c, struct ivec2 offsets) {
 	int32_t bwoffset = bw != 0 && hit_no_border ? bw : 0;
 
 	int32_t width, height;
-	client_actual_size(c, &width, &height);
+	width = c->animation.current.width - 2 * bw;
+	height = c->animation.current.height - 2 * bw;
 
 	int32_t delta = config.shadows_size + bw - bwoffset;
 
@@ -454,9 +465,30 @@ void client_draw_shadow(Client *c, struct ivec2 offsets) {
 	wlr_scene_shadow_set_clipped_region(c->shadow, clipped_region);
 }
 
+/* Place a title-bar segment right above a window scene. Upstream's drag
+ * card hands bars back to a layer of its own choosing when it ends (the
+ * overlay for a parked member with no monitor); a bar always lives in its
+ * window's layer, so move it there first. */
+static void group_bar_place_above(struct wlr_scene_node *bar,
+								  struct wlr_scene_node *sibling) {
+	if (bar->parent != sibling->parent)
+		wlr_scene_node_reparent(bar, sibling->parent);
+	wlr_scene_node_place_above(bar, sibling);
+}
+
 void client_draw_group_bar(Client *c, struct ivec2 offsets) {
 	if (!c || !c->group_bar)
 		return;
+
+	int32_t bar_h = client_group_bar_inset(c);
+	if (bar_h <= 0) {
+		for (Client *it = client_group_head(c); it; it = it->group_next) {
+			if (it->group_bar)
+				wlr_scene_node_set_enabled(&it->group_bar->scene->node,
+										   false);
+		}
+		return;
+	}
 
 	if (!client_wants_group_bar(c)) {
 		if (c->group_bar->scene->node.enabled)
@@ -481,40 +513,35 @@ void client_draw_group_bar(Client *c, struct ivec2 offsets) {
 		cur = cur->group_next;
 	}
 
-	int32_t tab_x = c->animation.current.x;
-	int32_t tab_y = c->animation.current.y - config.group_bar_height;
-	int32_t tw = c->animation.current.width;
-	int32_t th = config.group_bar_height;
-
-	int32_t top_over = offsets.y;		  // top
-	int32_t bottom_over = offsets.height; // bottom
-	int32_t left_over = offsets.x;		  // left
-	int32_t right_over = offsets.width;	  // right
-
-	bool in_drag_card = c->drag_card_tree &&
-						c->group_bar->scene->node.parent == c->drag_card_tree;
+	/* The bar is the top inset of the frame, between the border and the app
+	 * surface. It never sits outside the window, so it cannot be clipped
+	 * above the monitor and neighbours never move when it hides. The monitor
+	 * edges can still cut the frame; they cut the strip with it. */
+	struct wlr_box frame = c->animation.current;
+	int32_t bw = (int32_t)c->bw;
+	/* Upstream's drag card carries the bars in its own tree, scaled like
+	 * the card: lay the strip out in card coordinates, unclipped. */
+	bool in_drag_card =
+		c->drag_card_tree &&
+		c->group_bar->scene->node.parent == c->drag_card_tree;
 	if (in_drag_card) {
-		tab_x = 0;
-		tab_y = -(int32_t)config.group_bar_height;
-		top_over = bottom_over = left_over = right_over = 0;
+		struct wlr_box src = c->drag_card_source_geom;
+		double scale = src.height > 0 ? (double)frame.height / src.height : 1.0;
+		frame.x = 0;
+		frame.y = 0;
+		bw = (int32_t)lround(c->bw * scale);
+		bar_h = MANGO_MAX(1, (int32_t)lround(bar_h * scale));
+		offsets = (struct ivec2){0};
 	}
+	int32_t frame_w = frame.width - 2 * bw;
+	int32_t frame_h = frame.height - 2 * bw;
+	int32_t clip_left = GEZERO(offsets.x - bw);
+	int32_t clip_right = GEZERO(offsets.width - bw);
+	int32_t clip_top = GEZERO(offsets.y - bw);
+	int32_t bar_w = frame_w - clip_left - clip_right;
+	int32_t bar_h_strip = MANGO_MIN(bar_h, frame_h - clip_top);
 
-	if (top_over > 0) {
-		tab_y = c->mon->m.y;
-		th = config.group_bar_height - top_over;
-	}
-	if (bottom_over > 0) {
-		th = th - GEZERO(bottom_over - c->animation.current.height);
-	}
-
-	if (right_over > 0)
-		tw = tw - right_over;
-	if (left_over > 0) {
-		tab_x = c->mon->m.x;
-		tw = tw - left_over;
-	}
-
-	if (tw <= 0 || th <= 0) {
+	if (frame_h <= 0 || bar_w <= 0 || bar_h_strip <= 0) {
 		cur = client_group_head(c);
 		while (cur) {
 			if (cur->group_bar)
@@ -522,20 +549,32 @@ void client_draw_group_bar(Client *c, struct ivec2 offsets) {
 			cur = cur->group_next;
 		}
 		return;
-	} else {
-		client_check_tab_node_visible(c);
 	}
 
-	int32_t bar_w = tw / count;
-	int32_t rem = tw % count;
-	int32_t x = tab_x;
+	client_check_tab_node_visible(c);
+
+	int32_t seg = bar_w / count;
+	int32_t rem = bar_w % count;
+	int32_t x = frame.x + bw + clip_left;
+	int32_t y = frame.y + bw + clip_top;
+	/* The strip's outer corners are the border's inner ones. */
+	struct fx_corner_radii corners = set_client_corner_location(c);
 	cur = client_group_head(c);
 
-	for (int i = 0; i < count && cur; i++) {
-		int32_t w = bar_w + (i < rem ? 1 : 0);
-		global_draw_group_bar(cur, x, tab_y, w, th);
+	for (int i = 0; i < count && cur; i++, cur = cur->group_next) {
+		int32_t w = seg + (i < rem ? 1 : 0);
+		global_draw_group_bar(cur, x, y, w, bar_h_strip, clip_top,
+							 in_drag_card ? bar_h : config.group_bar_height,
+							 frame_h, i == 0 ? corners.top_left : 0,
+							 i == count - 1 ? corners.top_right : 0);
+		/* Above its window scene: that holds the blur node, which covers the
+		 * strip too. In a drag card the bar is the card's child instead. */
+		if (!in_drag_card)
+			group_bar_place_above(&cur->group_bar->scene->node,
+								  &cur->scene->node);
+		else
+			wlr_scene_node_raise_to_top(&cur->group_bar->scene->node);
 		x += w;
-		cur = cur->group_next;
 	}
 }
 void client_draw_shield(Client *c, struct ivec2 clip_box) {
@@ -671,13 +710,18 @@ void client_draw_blur(Client *c, struct ivec2 clip_box) {
 	}
 }
 
+/* Draw one member's segment of the title bar at (x, y) in the layer. */
 void global_draw_group_bar(Client *c, int32_t x, int32_t y, int32_t width,
-						   int32_t height) {
+									   int32_t height, int32_t clip_top,
+									   int32_t content_height, int32_t frame_height,
+									   int32_t left_radius, int32_t right_radius) {
 	if (!c->group_bar)
 		return;
 
 	wlr_scene_node_set_position(&c->group_bar->scene->node, x, y);
-	mango_bar_decoration_set_size(c->group_bar, width, height);
+	mango_bar_decoration_set_view(c->group_bar, width, height, clip_top,
+									  content_height, frame_height, left_radius,
+									  right_radius);
 }
 void client_draw_split_border(Client *c, bool hit_no_border,
 							  struct ivec2 offsets) {
@@ -801,7 +845,9 @@ void client_draw_border(Client *c, struct ivec2 offsets) {
 		.corners = current_corner_location,
 	};
 
-	wlr_scene_node_set_position(&c->scene_surface->node, c->bw, c->bw);
+	int32_t bar_inset = client_group_bar_inset(c);
+	wlr_scene_node_set_position(&c->scene_surface->node, c->bw,
+								c->bw + bar_inset);
 	wlr_scene_rect_set_size(c->border, rect_width, rect_height);
 	wlr_scene_node_set_position(&c->border->node, rect_x, rect_y);
 	wlr_scene_rect_set_corner_radii(c->border, current_corner_location);
@@ -1113,6 +1159,25 @@ static bool client_clip_surface_to_monitor(Client *c, struct wlr_box *clip) {
 	return wlr_box_intersection(clip, clip, &monitor_clip);
 }
 
+/* While a title-bar slide or toggle settles, the surface box changed
+ * without c->geom moving. Scale the client's buffers up to fill the new
+ * box until it adopts the size. Never down: a taller buffer is clipped
+ * by the surface clip instead, so nothing is squeezed. */
+static void client_group_bar_settle_scale(Client *c,
+									  const struct wlr_box *clip,
+									  BufferData *data) {
+	if (!c->group_bar_settling || client_is_x11(c)) {
+		return;
+	}
+
+	struct wlr_box geometry;
+	client_get_geometry(c, &geometry);
+	if (geometry.width > 0 && geometry.height > 0) {
+		data->width_scale = (float)clip->width / geometry.width;
+		data->height_scale = (float)clip->height / geometry.height;
+	}
+}
+
 void client_set_clip(Client *c, float factor) {
 	if (c->iskilling || !client_surface(c)->mapped)
 		return;
@@ -1164,7 +1229,7 @@ void client_set_clip(Client *c, float factor) {
 	BufferData buffer_data;
 
 	struct fx_corner_radii current_corner_location =
-		set_client_corner_location(c);
+		client_surface_corner_location(c);
 
 	if (!client_animations_enabled(c) && !c->overview_scene_surface) {
 		c->animation.running = false;
@@ -1210,9 +1275,10 @@ void client_set_clip(Client *c, float factor) {
 			client_set_surface_clip(c, &surface_clip);
 		}
 
-		buffer_set_effect(c, (BufferData){1.0f, 1.0f, clip_box.width,
-										  clip_box.height,
-										  current_corner_location, false});
+		BufferData settled = {1.0f, 1.0f, clip_box.width, clip_box.height,
+							  current_corner_location, true};
+		client_group_bar_settle_scale(c, &clip_box, &settled);
+		buffer_set_effect(c, settled);
 		return;
 	}
 
@@ -1290,7 +1356,8 @@ void client_set_clip(Client *c, float factor) {
 	buffer_data.height = clip_box.height;
 	buffer_data.corner_location = current_corner_location;
 
-	if (factor == 1.0 && !c->overview_scene_surface) {
+	if (factor == 1.0 && !c->overview_scene_surface &&
+		!c->group_bar_settling) {
 		buffer_data.width_scale = 1.0;
 		buffer_data.height_scale = 1.0;
 		buffer_data.should_scale = false;
@@ -1804,9 +1871,11 @@ void resize(Client *c, struct wlr_box geo, ResizeOpts opts) {
 	}
 
 	if (!c->mon->isoverview)
-		c->configure_serial =
-			client_set_size(c, c->geom.width - 2 * c->bw,
-							c->geom.height - 2 * c->bw, opts.force_configure);
+		c->configure_serial = client_set_size(
+			c, c->geom.width - 2 * c->bw,
+			MANGO_MAX(1, c->geom.height - 2 * c->bw -
+							 client_group_bar_inset(c)),
+			opts.force_configure);
 
 	if (c->configure_serial != 0)
 		c->mon->resizing_count_pending++;

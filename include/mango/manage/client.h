@@ -12,6 +12,8 @@
 #include <wayland-server-core.h>
 #include <wlr/util/box.h>
 
+struct wlr_server_decoration;
+
 /* Client / surface kinds stored in Client.type, LayerSurface.type, Popup.type
  * and SnapshotMetadata.type. */
 enum {
@@ -111,6 +113,7 @@ struct Client {
 	struct wl_listener configure;
 	struct wl_listener set_hints;
 	struct wl_listener set_geometry;
+	struct wl_listener set_decorations;
 	struct wl_listener commmitx11;
 	struct wlr_scene_buffer *xwl_root_buffer;
 	float xwayland_scale;	 /* X11 coordinate scale relative to logical
@@ -151,6 +154,10 @@ struct Client {
 	struct wl_list popups;				 /* Popup::link, XDG toplevel popups */
 
 	struct wlr_xdg_toplevel_decoration_v1 *decoration;
+	struct wlr_server_decoration *kde_decoration;
+	struct wl_listener kde_decoration_mode;
+	struct wl_listener kde_decoration_destroy;
+	int32_t group_bar_rule; /* -1 automatic, 0/1 window rule */
 	struct wl_listener foreign_activate_request;
 	struct wl_listener foreign_fullscreen_request;
 	struct wl_listener foreign_close_request;
@@ -257,6 +264,22 @@ struct Client {
 	Client *group_prev;
 	Client *group_next;
 	bool is_group_focus;
+
+	/* Title bar (group bar) state, the same on every member of a group.
+	 * c->geom is the outer frame and the bar is a top inset of it, so
+	 * showing or hiding the bar never moves the frame. */
+	bool group_bar_wanted;          /* the decision for this window */
+	bool group_bar_shown;           /* its state once no slide is running */
+	int32_t group_bar_inset;        /* rows of the frame the bar covers now */
+	uint32_t group_bar_hide_at;     /* autohide deadline, 0 = none */
+	uint32_t group_bar_reveal_at;   /* reveal deadline, 0 = none */
+	uint32_t group_bar_slide_started; /* 0 = no slide */
+	int32_t group_bar_slide_from;
+	int32_t group_bar_slide_target;
+	/* The surface box changed while c->geom stood still: until the client
+	 * adopts the size, its buffers are scaled up to fill it. */
+	bool group_bar_settling;
+	bool drag_from_bar;
 
 	/* auto tab chain; state kept fully separate from group */
 	MangoBarDecoration *tab_bar;
@@ -492,9 +515,20 @@ uint32_t client_target_layer(Client *c);
 void client_sync_layer(Client *c);
 void client_add_group_bar(Client *c);
 bool client_wants_group_bar(Client *c);
+int32_t client_group_bar_inset(Client *c);
 void client_update_group_bar_title(Client *c);
 void client_set_group_bar_config(Client *c);
 void client_remove_group_bar(Client *c);
+void client_group_bar_init(Client *c);
+void client_group_bar_recheck(Client *c);
+void client_group_bar_sync_config(Client *c);
+void client_group_bar_adopt(Client *c);
+/* Pointer motion, with what is under the pointer: the window, and its
+ * bar when the pointer is on one. */
+void client_group_bar_pointer_motion(Client *hit, MangoBarDecoration *bar);
+void client_group_bar_hold(Client *c);
+void client_group_bar_schedule_hide(Client *c);
+void client_group_bar_set_shown(Client *c, bool shown, bool animate);
 bool client_group_swap_focus(Client *c);
 void client_focus_group_member(Client *c);
 void client_check_tab_node_visible(Client *c);
@@ -568,6 +602,8 @@ void handle_xwayland_surface_set_hints(struct wl_listener *listener,
 void handle_xwayland_ready(struct wl_listener *listener, void *data);
 void handle_xwayland_surface_set_geometry(struct wl_listener *listener,
 										  void *data);
+void handle_xwayland_surface_set_decorations(struct wl_listener *listener,
+										   void *data);
 
 #endif
 

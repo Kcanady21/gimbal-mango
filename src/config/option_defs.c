@@ -1084,6 +1084,25 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 		config->always_show_group_bar = atoi(value);
 	} else if (strcmp(key, "group_bar_close_button_enable") == 0) {
 		config->group_bar_close_button_enable = atoi(value);
+	} else if (strcmp(key, "group_bar_buttons_enable") == 0) {
+		config->group_bar_buttons_enable = atoi(value);
+	} else if (strcmp(key, "group_bar_opacity") == 0) {
+		config->group_bar_opacity = atof(value);
+	} else if (strcmp(key, "group_bar_title_font") == 0) {
+		free(config->group_bar_title_font);
+		config->group_bar_title_font = strdup(value);
+	} else if (strcmp(key, "group_bar_double_click_ms") == 0) {
+		config->group_bar_double_click_ms = atoi(value);
+	} else if (strcmp(key, "group_bar_autohide") == 0) {
+		config->group_bar_autohide = atoi(value);
+	} else if (strcmp(key, "group_bar_autohide_ms") == 0) {
+		config->group_bar_autohide_ms = atoi(value);
+	} else if (strcmp(key, "group_bar_reveal_delay_ms") == 0) {
+		config->group_bar_reveal_delay_ms = atoi(value);
+	} else if (strcmp(key, "group_bar_reveal_px") == 0) {
+		config->group_bar_reveal_px = atoi(value);
+	} else if (strcmp(key, "group_bar_slide_ms") == 0) {
+		config->group_bar_slide_ms = atoi(value);
 	} else if (strcmp(key, "group_bar_button_size") == 0) {
 		config->group_bar_button_size = atoi(value);
 	} else if (strcmp(key, "group_bar_button_margin") == 0) {
@@ -1605,6 +1624,7 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 		rule->activation_bypass = -1;
 		rule->isterm = -1;
 		rule->allow_csd = -1;
+		rule->group_bar_rule = -1;
 		rule->force_fakemaximize = -1;
 		rule->force_tiled_state = -1;
 		rule->force_tearing = -1;
@@ -1731,6 +1751,8 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 					rule->isterm = atoi(val);
 				} else if (strcmp(key, "allow_csd") == 0) {
 					rule->allow_csd = atoi(val);
+				} else if (strcmp(key, "group_bar") == 0) {
+					rule->group_bar_rule = atoi(val) != 0;
 				} else if (strcmp(key, "force_fake_maximize") == 0) {
 					rule->force_fakemaximize = atoi(val);
 				} else if (strcmp(key, "force_tiled_state") == 0) {
@@ -2659,12 +2681,23 @@ void set_value_default() {
 	config.title_message_bar_gap = 20;
 	config.always_show_group_bar = 0;
 	config.group_bar_close_button_enable = 0;
-	config.group_bar_button_size = 16;
+	config.group_bar_buttons_enable = 1;
+	config.group_bar_button_size = 24;
 	config.group_bar_button_margin = 4;
-	config.group_bar_button_color[0] = 0xad / 255.0f;
-	config.group_bar_button_color[1] = 0x40 / 255.0f;
-	config.group_bar_button_color[2] = 0x1f / 255.0f;
-	config.group_bar_button_color[3] = 1.0f;
+	config.group_bar_opacity = 0.85f;
+	config.group_bar_title_font = strdup("sans Bold 11");
+	config.group_bar_double_click_ms = 400;
+	config.group_bar_autohide = 1;
+	config.group_bar_autohide_ms = 1500;
+	config.group_bar_reveal_delay_ms = 150;
+	config.group_bar_reveal_px = 6;
+	config.group_bar_slide_ms = 150;
+	/* Fully transparent means "not set": the close button's hover circle
+	 * then follows urgent_color (client_set_group_bar_config). */
+	config.group_bar_button_color[0] = 0.0f;
+	config.group_bar_button_color[1] = 0.0f;
+	config.group_bar_button_color[2] = 0.0f;
+	config.group_bar_button_color[3] = 0.0f;
 	config.overviewgappi = 5;
 	config.overviewgappo = 30;
 	config.workspace_overview_focused_dim_opacity = 0.0f;
@@ -3127,6 +3160,20 @@ void override_config(void) {
 		CLAMP_INT(config.always_show_group_bar, 0, 1);
 	config.group_bar_close_button_enable =
 		CLAMP_INT(config.group_bar_close_button_enable, 0, 1);
+	config.group_bar_buttons_enable =
+		CLAMP_INT(config.group_bar_buttons_enable, 0, 1);
+	config.group_bar_opacity = CLAMP_FLOAT(config.group_bar_opacity, 0, 1);
+	config.group_bar_double_click_ms =
+		CLAMP_INT(config.group_bar_double_click_ms, 100, 2000);
+	config.group_bar_autohide = CLAMP_INT(config.group_bar_autohide, 0, 1);
+	config.group_bar_autohide_ms =
+		CLAMP_INT(config.group_bar_autohide_ms, 300, 10000);
+	config.group_bar_reveal_delay_ms =
+		CLAMP_INT(config.group_bar_reveal_delay_ms, 0, 2000);
+	config.group_bar_reveal_px =
+		CLAMP_INT(config.group_bar_reveal_px, 0, 100);
+	config.group_bar_slide_ms =
+		CLAMP_INT(config.group_bar_slide_ms, 0, 2000);
 	config.group_bar_button_size =
 		CLAMP_INT(config.group_bar_button_size, 4, 64);
 	config.group_bar_button_margin =

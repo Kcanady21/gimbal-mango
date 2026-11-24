@@ -377,6 +377,8 @@ void client_group_join(Client *need_join_client, Client *need_replace_client) {
 
 	need_replace_client->group_prev = need_join_client;
 
+	/* The strip shows and hides as one: the joiner takes the group's state. */
+	client_group_bar_adopt(need_join_client);
 	client_focus_group_member(need_join_client);
 	client_sync_tiled_hint(need_join_client);
 	arrange(need_join_client->mon, false, false);
@@ -418,6 +420,11 @@ bool client_group_leave(Client *tc) {
 
 	client_focus_group_member(rc);
 	client_group_detach(tc);
+
+	/* On its own again: a rule may apply now, and its bar gets its own
+	 * timer. */
+	client_group_bar_recheck(tc);
+	client_group_bar_schedule_hide(tc);
 
 	tc->is_group_focus = false;
 	tc->mon = rc->mon;
@@ -1937,6 +1944,14 @@ int32_t toggle_gaps(const Arg *arg) {
 
 int32_t toggle_group_bar(const Arg *arg) {
 	config.always_show_group_bar ^= 1;
+
+	Client *c = NULL;
+	wl_list_for_each(c, &server.clients, link) {
+		if (c && !c->iskilling) {
+			client_group_bar_recheck(c);
+			client_group_bar_schedule_hide(c);
+		}
+	}
 
 	Monitor *m = NULL;
 	wl_list_for_each(m, &server.monitors, link) {

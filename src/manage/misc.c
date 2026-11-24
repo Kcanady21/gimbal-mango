@@ -33,6 +33,7 @@
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_primary_selection.h>
 #include <wlr/types/wlr_seat.h>
+#include <wlr/types/wlr_server_decoration.h>
 #include <wlr/types/wlr_session_lock_v1.h>
 #include <wlr/types/wlr_xdg_decoration_v1.h>
 
@@ -739,6 +740,91 @@ void handle_ext_image_copy_capture_new_session(struct wl_listener *listener,
 				server.active_capture_count);
 }
 
+/* KDE server-decoration: a client that asks for SERVER mode here leaves
+ * the frame to the compositor even when it never binds xdg-decoration.
+ * In this wlroots the client's request is the negotiated mode, and a
+ * decoration starts on the manager's default. */
+static struct wlr_server_decoration_manager *kde_decoration_manager;
+
+static void handle_kde_decoration_mode(struct wl_listener *listener,
+										   void *data) {
+	Client *c = wl_container_of(listener, c, kde_decoration_mode);
+	client_group_bar_recheck(c);
+}
+
+static void handle_kde_decoration_destroy(struct wl_listener *listener,
+											  void *data) {
+	Client *c = wl_container_of(listener, c, kde_decoration_destroy);
+	struct wlr_server_decoration *deco = data;
+
+	wl_list_remove(&c->kde_decoration_destroy.link);
+	wl_list_remove(&c->kde_decoration_mode.link);
+	if (c->kde_decoration == deco) {
+		c->kde_decoration = NULL;
+	}
+	client_group_bar_recheck(c);
+}
+
+/* Follows the decoration's mode for its client. Returns the client, or
+ * NULL when the surface does not resolve to one yet. */
+static Client *kde_decoration_attach(struct wlr_server_decoration *deco) {
+	Client *c = NULL;
+	if (toplevel_from_wlr_surface(deco->surface, &c, NULL) < 0 || !c ||
+		c->iskilling) {
+		return NULL;
+	}
+
+	if (c->kde_decoration != deco) {
+		if (c->kde_decoration) {
+			wl_list_remove(&c->kde_decoration_destroy.link);
+			wl_list_remove(&c->kde_decoration_mode.link);
+		}
+		c->kde_decoration = deco;
+		LISTEN(&deco->events.mode, &c->kde_decoration_mode,
+			   handle_kde_decoration_mode);
+		LISTEN(&deco->events.destroy, &c->kde_decoration_destroy,
+			   handle_kde_decoration_destroy);
+	}
+	return c;
+}
+
+static void handle_new_kde_decoration(struct wl_listener *listener,
+										  void *data) {
+	Client *c = kde_decoration_attach(data);
+	if (c) {
+		client_group_bar_recheck(c);
+	}
+}
+
+static struct wl_listener new_kde_decoration = {
+	.notify = handle_new_kde_decoration,
+};
+
+void server_decoration_manager_init(struct wlr_server_decoration_manager *mgr) {
+	kde_decoration_manager = mgr;
+	if (mgr) {
+		wl_signal_add(&mgr->events.new_decoration, &new_kde_decoration);
+	}
+}
+
+/* Clients create their decoration object before the surface's first
+ * commit, when the surface does not resolve to a client yet. At map it
+ * does, so the object is looked up then. */
+void client_kde_decoration_attach(Client *c) {
+	if (!kde_decoration_manager || !c || client_is_x11(c)) {
+		return;
+	}
+
+	struct wlr_surface *surface = client_surface(c);
+	struct wlr_server_decoration *deco;
+	wl_list_for_each(deco, &kde_decoration_manager->decorations, link) {
+		if (deco->surface == surface) {
+			kde_decoration_attach(deco);
+			return;
+		}
+	}
+}
+
 void handle_xdg_decoration_mode_request(struct wl_listener *listener,
 										void *data) {
 	Client *c = wl_container_of(listener, c, set_decoration_mode);
@@ -755,6 +841,10 @@ void handle_xdg_decoration_mode_request(struct wl_listener *listener,
 		}
 
 		wlr_xdg_toplevel_decoration_v1_set_mode(c->decoration, requested_mode);
+
+		/* The automatic title-bar choice follows the negotiated mode. */
+		if (c->group_bar)
+			client_group_bar_recheck(c);
 	}
 }
 
