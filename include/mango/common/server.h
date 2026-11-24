@@ -166,6 +166,16 @@ struct MangoServer {
 	struct wl_event_source *group_bar_reveal_timer;
 	struct wl_event_source *group_bar_slide_timer;
 	bool drop_to_group;
+	/* Hover-to-group: the window under the dragged one, the dwell
+	 * deadline, and the one-shot timer that arms the drop. */
+	Client *group_drop_candidate;
+	uint32_t group_drop_at;
+	struct wl_event_source *group_drop_timer;
+	bool group_drop_armed;
+	/* A maximized grab waits for the first motion past 5 px before it
+	 * un-maximizes. */
+	bool grab_unmaximize_pending;
+	bool grab_was_floating;
 
 	/* Outputs / monitors */
 	struct wlr_output_layout *output_layout;

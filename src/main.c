@@ -254,6 +254,24 @@ void cleanup(void) {
 	config_watcher_destroy();
 	config_error_nag_destroy();
 	cleanup_listeners();
+	server_decoration_manager_cleanup();
+
+	if (server.group_bar_hide_timer) {
+		wl_event_source_remove(server.group_bar_hide_timer);
+		server.group_bar_hide_timer = NULL;
+	}
+	if (server.group_bar_reveal_timer) {
+		wl_event_source_remove(server.group_bar_reveal_timer);
+		server.group_bar_reveal_timer = NULL;
+	}
+	if (server.group_bar_slide_timer) {
+		wl_event_source_remove(server.group_bar_slide_timer);
+		server.group_bar_slide_timer = NULL;
+	}
+	if (server.group_drop_timer) {
+		wl_event_source_remove(server.group_drop_timer);
+		server.group_drop_timer = NULL;
+	}
 #ifdef XWAYLAND
 	wlr_xwayland_destroy(server.xwayland);
 	server.xwayland = NULL;
