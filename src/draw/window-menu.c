@@ -62,9 +62,13 @@ static void apply_hover(void) {
 
 bool window_menu_is_active(void) { return wm.tree != NULL; }
 
+Client *window_menu_client(void) { return wm.tree ? wm.c : NULL; }
+
 void window_menu_close(void) {
 	if (!wm.tree)
 		return;
+	Client *c = wm.c;
+
 	for (int i = 0; i < WM_COUNT; i++) {
 		mango_jump_label_node_destroy(wm.label[i]);
 		wm.label[i] = NULL;
@@ -74,6 +78,11 @@ void window_menu_close(void) {
 	wm.c = NULL;
 	wm.hover = -1;
 	wm.n_items = 0;
+
+	/* The menu kept the window's title bar open. */
+	if (c) {
+		client_group_bar_schedule_hide(c);
+	}
 }
 
 void window_menu_client_gone(Client *c) {

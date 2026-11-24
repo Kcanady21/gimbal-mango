@@ -49,6 +49,7 @@
 #include <wlr/types/wlr_pointer_constraints_v1.h>
 #include <wlr/types/wlr_presentation_time.h>
 #include <wlr/types/wlr_seat.h>
+#include <wlr/types/wlr_server_decoration.h>
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_xcursor_manager.h>
 #include <wlr/types/wlr_xdg_activation_v1.h>
@@ -213,7 +214,8 @@ void client_get_clip(Client *c, struct wlr_box *clip) {
 		.x = 0,
 		.y = 0,
 		.width = c->geom.width - 2 * c->bw,
-		.height = c->geom.height - 2 * c->bw,
+		.height = MANGO_MAX(1, c->geom.height - 2 * c->bw -
+								   client_group_bar_inset(c)),
 	};
 
 #ifdef XWAYLAND
@@ -498,12 +500,14 @@ void client_update_xwayland_clip(Client *c, struct wlr_box *clip) {
 		return;
 
 	/* Buffer origin (client area) and its logical size. */
+	int32_t inset = client_group_bar_inset(c);
 	int32_t win_x = c->geom.x + (int32_t)c->bw;
-	int32_t win_y = c->geom.y + (int32_t)c->bw;
+	int32_t win_y = c->geom.y + (int32_t)c->bw + inset;
 	int32_t inner_w = c->geom.width - 2 * (int32_t)c->bw;
-	int32_t inner_h = c->geom.height - 2 * (int32_t)c->bw;
+	int32_t inner_h = c->geom.height - 2 * (int32_t)c->bw - inset;
 	int32_t current_w = c->animation.current.width - 2 * (int32_t)c->bw;
-	int32_t current_h = c->animation.current.height - 2 * (int32_t)c->bw;
+	int32_t current_h =
+		c->animation.current.height - 2 * (int32_t)c->bw - inset;
 
 	/*
 	 * Whole window visible: sample it exactly as the scene draws it, so a
@@ -614,7 +618,8 @@ void client_update_xwayland_dest_size(Client *c) {
 	} else {
 		struct wlr_box cur = c->animation.current;
 		w = cur.width - 2 * (int32_t)c->bw;
-		h = cur.height - 2 * (int32_t)c->bw;
+		h = MANGO_MAX(1, cur.height - 2 * (int32_t)c->bw -
+							 client_group_bar_inset(c));
 	}
 	if (w > 0 && h > 0) {
 		wlr_scene_buffer_set_dest_size(c->xwl_root_buffer, w, h);
@@ -899,14 +904,19 @@ void client_set_size_bound(Client *c) {
 		int32_t max_w = (int32_t)roundf(size_hints->max_width / scale);
 		int32_t max_h = (int32_t)roundf(size_hints->max_height / scale);
 
+		int32_t inset = client_group_bar_inset(c);
+		if ((uint32_t)(c->geom.height - 2 * c->bw - inset) <
+				(uint32_t)min_h &&
+			min_h > 0)
+			c->geom.height = min_h + 2 * c->bw + inset;
 		if ((uint32_t)c->geom.width - 2 * c->bw < (uint32_t)min_w && min_w > 0)
 			c->geom.width = min_w + 2 * c->bw;
-		if ((uint32_t)c->geom.height - 2 * c->bw < (uint32_t)min_h && min_h > 0)
-			c->geom.height = min_h + 2 * c->bw;
 		if ((uint32_t)c->geom.width - 2 * c->bw > (uint32_t)max_w && max_w > 0)
 			c->geom.width = max_w + 2 * c->bw;
-		if ((uint32_t)c->geom.height - 2 * c->bw > (uint32_t)max_h && max_h > 0)
-			c->geom.height = max_h + 2 * c->bw;
+		if ((uint32_t)(c->geom.height - 2 * c->bw - inset) >
+				(uint32_t)max_h &&
+			max_h > 0)
+			c->geom.height = max_h + 2 * c->bw + inset;
 		return;
 	}
 #endif
@@ -917,17 +927,20 @@ void client_set_size_bound(Client *c) {
 		state.min_width > 0) {
 		c->geom.width = state.min_width + 2 * c->bw;
 	}
-	if ((uint32_t)c->geom.height - 2 * c->bw < state.min_height &&
+	int32_t inset = client_group_bar_inset(c);
+	if ((uint32_t)(c->geom.height - 2 * c->bw - inset) <
+			state.min_height &&
 		state.min_height > 0) {
-		c->geom.height = state.min_height + 2 * c->bw;
+		c->geom.height = state.min_height + 2 * c->bw + inset;
+	}
+	if ((uint32_t)(c->geom.height - 2 * c->bw - inset) >
+			state.max_height &&
+		state.max_height > 0) {
+		c->geom.height = state.max_height + 2 * c->bw + inset;
 	}
 	if ((uint32_t)c->geom.width - 2 * c->bw > state.max_width &&
 		state.max_width > 0) {
 		c->geom.width = state.max_width + 2 * c->bw;
-	}
-	if ((uint32_t)c->geom.height - 2 * c->bw > state.max_height &&
-		state.max_height > 0) {
-		c->geom.height = state.max_height + 2 * c->bw;
 	}
 }
 
@@ -1572,6 +1585,7 @@ void reset_fixed_rule_properties(Client *c) {
 void apply_fixed_rule_properties(Client *c, const ConfigWinRule *r) {
 	APPLY_INT_PROP(c, r, isterm);
 	APPLY_INT_PROP(c, r, allow_csd);
+	APPLY_INT_PROP(c, r, group_bar_rule);
 	APPLY_INT_PROP(c, r, force_fakemaximize);
 	APPLY_INT_PROP(c, r, force_tiled_state);
 	APPLY_INT_PROP(c, r, force_tearing);
@@ -2149,6 +2163,7 @@ void handle_new_xdg_toplevel(struct wl_listener *listener, void *data) {
 
 	/* Allocate a Client for this surface */
 	c = toplevel->base->data = ecalloc(1, sizeof(*c));
+	c->group_bar_rule = -1;
 	c->animation_type_open = ANIM_TYPE_UNSET;
 	c->animation_type_close = ANIM_TYPE_UNSET;
 	wl_list_init(&c->wayland_scale_surfaces);
@@ -2483,6 +2498,7 @@ void handle_client_map(struct wl_listener *listener, void *data) {
 	wl_list_insert(&server.focus_stack, &c->flink);
 
 	client_set_rules(c, NULL, NULL);
+	client_group_bar_init(c);
 
 	client_set_xwayland(c);
 
@@ -2507,6 +2523,9 @@ void handle_client_map(struct wl_listener *listener, void *data) {
 	c->is_pending_open_animation = true;
 	resize(c, c->geom, (ResizeOpts){.interact = 0});
 	workspace_overview_client_added(c);
+
+	/* A new window opens with its bar, then starts the hide timer. */
+	client_group_bar_schedule_hide(c);
 	printstatus(IPC_WATCH_ARRANGGE);
 }
 
@@ -2514,7 +2533,9 @@ static bool client_xdg_size_pending(Client *c) {
 	struct wlr_xdg_toplevel_state *state = &c->surface.xdg->toplevel->current;
 
 	return state->width != (int32_t)(c->geom.width - 2 * (int32_t)c->bw) ||
-		   state->height != (int32_t)(c->geom.height - 2 * (int32_t)c->bw);
+		   state->height !=
+			   (int32_t)(c->geom.height - 2 * (int32_t)c->bw -
+						 client_group_bar_inset(c));
 }
 
 void handle_client_commit(struct wl_listener *listener, void *data) {
@@ -2592,6 +2613,12 @@ void handle_client_commit(struct wl_listener *listener, void *data) {
 	c->xdg_geo_x = new_geo->x;
 	c->xdg_geo_y = new_geo->y;
 	c->dirty = client_xdg_size_pending(c);
+
+	/* The surface box followed the title bar without c->geom moving. Once
+	 * the client has the size, its buffers stop being scaled to fill it. */
+	if (!c->dirty && !c->group_bar_slide_started) {
+		c->group_bar_settling = false;
+	}
 }
 
 static void client_tag_states_update(Client *old, Client *new, bool replace) {
@@ -2859,6 +2886,7 @@ void handle_client_destroy(struct wl_listener *listener, void *data) {
 		wl_list_remove(&c->configure.link);
 		wl_list_remove(&c->dissociate.link);
 		wl_list_remove(&c->set_hints.link);
+		wl_list_remove(&c->set_decorations.link);
 	} else
 #endif
 	{
@@ -2874,6 +2902,11 @@ void handle_client_destroy(struct wl_listener *listener, void *data) {
 	if (c->decoration) {
 		wl_list_remove(&c->destroy_decoration.link);
 		wl_list_remove(&c->set_decoration_mode.link);
+	}
+	if (c->kde_decoration) {
+		wl_list_remove(&c->kde_decoration_destroy.link);
+		wl_list_remove(&c->kde_decoration_mode.link);
+		c->kde_decoration = NULL;
 	}
 	switcher_remove_client(c);
 	workspace_overview_client_removed(c);
@@ -3797,11 +3830,6 @@ void client_set_maximize_screen(Client *c, int32_t maximizescreen,
 		maximizescreen_box.width = c->mon->w.width - 2 * gappoh;
 		maximizescreen_box.height = c->mon->w.height - 2 * gappov;
 
-		if (client_wants_group_bar(c)) {
-			maximizescreen_box.height -= config.group_bar_height;
-			maximizescreen_box.y += config.group_bar_height;
-		}
-
 		if (!is_scroller_layout(c->mon) || c->isfloating)
 			resize(c, maximizescreen_box, (ResizeOpts){.interact = 0});
 	} else {
@@ -3837,11 +3865,6 @@ void reset_maximizescreen_size(Client *c) {
 	geom.y = c->mon->w.y + gappov;
 	geom.width = c->mon->w.width - 2 * gappoh;
 	geom.height = c->mon->w.height - 2 * gappov;
-
-	if (client_wants_group_bar(c)) {
-		geom.height -= config.group_bar_height;
-		geom.y += config.group_bar_height;
-	}
 
 	resize(c, geom, (ResizeOpts){.interact = 0});
 }
@@ -4439,8 +4462,10 @@ void client_update_oldmonname_record(Client *c, Monitor *m) {
 
 void client_set_bounds(Client *c, struct wlr_box *bbox) {
 	/* set minimum possible */
+	int32_t inset = client_group_bar_inset(c);
 	c->geom.width = MANGO_MAX(1 + 2 * (int32_t)c->bw, c->geom.width);
-	c->geom.height = MANGO_MAX(1 + 2 * (int32_t)c->bw, c->geom.height);
+	c->geom.height =
+		MANGO_MAX(1 + 2 * (int32_t)c->bw + inset, c->geom.height);
 
 	if (c->geom.x >= bbox->x + bbox->width)
 		c->geom.x = bbox->x + bbox->width - c->geom.width;
@@ -4518,11 +4543,6 @@ void finish_exchange_arrange_and_focus(Client *c1, Client *c2, Monitor *m1,
 void client_tile_resize(Client *c, struct wlr_box geo, int32_t interact) {
 	if (!ISFAKETILED(c) || !c->mon)
 		return;
-
-	if (!c->mon->isoverview && !c->isfullscreen && client_wants_group_bar(c)) {
-		geo.y = geo.y + config.group_bar_height;
-		geo.height -= config.group_bar_height;
-	}
 
 	if (!c->mon->isoverview && !c->isfullscreen && config.tab_bar_height > 0 &&
 		(c->tab_prev || c->tab_next)) {
@@ -4695,16 +4715,62 @@ void client_sync_layer(Client *c) {
 	client_sync_blur_optimized(c);
 }
 
+/* Does the compositor own this window's decorations?  Mirrors what the
+ * decoration protocols actually negotiated, not what the app's toolkit is:
+ * a GTK4/ libadwaita window with no xdg-decoration object draws its own
+ * header bar, while Wordcraft / xterm leave the frame to us. */
+static bool client_compositor_decorates(Client *c) {
+	if (!c || client_is_unmanaged(c))
+		return false;
+
+#ifdef XWAYLAND
+	if (client_is_x11(c)) {
+		/* Motif hints: 0 means "WM, decorate me"; NO_BORDER/NO_TITLE mean
+		 * the client draws that part itself. */
+		return c->surface.xwayland &&
+			   c->surface.xwayland->decorations ==
+				   WLR_XWAYLAND_SURFACE_DECORATIONS_ALL;
+	}
+#endif
+	if (!c->surface.xdg)
+		return false;
+
+	if (c->decoration) {
+		enum wlr_xdg_toplevel_decoration_v1_mode mode =
+			c->decoration->current.mode;
+		if (mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_NONE)
+			mode = c->decoration->scheduled_mode;
+		return mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+	}
+	if (c->kde_decoration)
+		return c->kde_decoration->mode ==
+			   WLR_SERVER_DECORATION_MANAGER_MODE_SERVER;
+	return false;
+}
+
+int32_t client_group_bar_inset(Client *c) {
+	if (!c || !c->mon || c->isfullscreen || c->mon->isoverview) {
+		return 0;
+	}
+	return MANGO_MIN(c->group_bar_inset, (int32_t)config.group_bar_height);
+}
+
 bool client_wants_group_bar(Client *c) {
 	if (!c)
 		return false;
+
+	/* Grouping needs the strip, whatever a rule says. */
 	if (client_is_group_member(c))
 		return true;
-	return config.always_show_group_bar;
+	/* A rule decides on top of the automatic choice. */
+	if (c->group_bar_rule >= 0)
+		return c->group_bar_rule != 0;
+	if (!config.always_show_group_bar)
+		return false;
+	return client_compositor_decorates(c);
 }
 
 void client_add_group_bar(Client *c) {
-
 	if (config.group_bar_height <= 0) {
 		return;
 	}
@@ -4717,8 +4783,9 @@ void client_add_group_bar(Client *c) {
 		return;
 	wlr_scene_node_lower_to_bottom(&c->group_bar->scene->node);
 	wlr_scene_node_set_enabled(&c->group_bar->scene->node, false);
-	mango_bar_decoration_set_close_color(c->group_bar,
-										 config.group_bar_button_color);
+	/* Whether the window gets a bar is decided in client_group_bar_init,
+	 * once its rules are known. */
+	client_set_group_bar_config(c);
 	client_update_group_bar_title(c);
 }
 
@@ -4732,25 +4799,67 @@ void client_update_group_bar_title(Client *c) {
 									: 1.0f);
 }
 
+/* The close button's hover circle: `group_bar_button_color` when it is
+ * set, otherwise `urgent_color`. The default is fully transparent,
+ * which nobody would pick for a hover highlight. */
+static const float *group_bar_close_hover_color(void) {
+	return config.group_bar_button_color[3] > 0.0f
+			   ? config.group_bar_button_color
+			   : config.urgentcolor;
+}
+
 void client_set_group_bar_config(Client *c) {
 	if (!c || !c->group_bar)
 		return;
+
+	/* apply_config reads the group_bar_decorate_* options; the title bar
+	 * then takes its tint, font and buttons from its own options. */
 	mango_bar_decoration_apply_config(c->group_bar, &config.groupbardata);
+	mango_bar_decoration_set_titlebar(c->group_bar, true);
+
+	float tint[4] = {
+		config.rootcolor[0],
+		config.rootcolor[1],
+		config.rootcolor[2],
+		config.group_bar_opacity,
+	};
+	mango_bar_decoration_set_tint(c->group_bar, tint);
+	mango_bar_decoration_set_title_font(
+		c->group_bar,
+		config.group_bar_title_font ? config.group_bar_title_font
+									  : "sans Bold 11");
 	mango_bar_decoration_set_close_color(c->group_bar,
-										 config.group_bar_button_color);
+									  group_bar_close_hover_color());
+	mango_bar_decoration_set_minmax(c->group_bar,
+									config.group_bar_buttons_enable != 0);
 }
 
 void client_remove_group_bar(Client *c) {
 	if (!c || !c->group_bar)
 		return;
-	if (server.group_bar_hover == c->group_bar)
+
+	if (server.group_bar_hover == c->group_bar) {
 		server.group_bar_hover = NULL;
+		server.group_bar_hover_button = -1;
+	}
+	if (server.group_bar_pressed_bar == c->group_bar) {
+		server.group_bar_pressed_bar = NULL;
+	}
+	if (server.group_bar_last_click_bar == c->group_bar) {
+		server.group_bar_last_click_bar = NULL;
+	}
 	if (server.group_bar_drag_client == c) {
 		server.group_bar_drag_client = NULL;
 		server.group_bar_drag_pending = false;
 	}
+
 	mango_bar_decoration_destroy(c->group_bar);
 	c->group_bar = NULL;
+	c->group_bar_inset = 0;
+	c->group_bar_hide_at = 0;
+	c->group_bar_reveal_at = 0;
+	c->group_bar_slide_started = 0;
+	c->group_bar_settling = false;
 }
 
 bool client_group_swap_focus(Client *c) {
@@ -4793,11 +4902,27 @@ void client_check_tab_node_visible(Client *c) {
 	if (!c || !c->mon)
 		return;
 
-	Client *cur = client_group_head(c);
+	Client *head = client_group_head(c);
+	Client *last = head;
+	int32_t count = 1;
+	while (last && last->group_next) {
+		last = last->group_next;
+		count++;
+	}
+
+	float overlay[4] = {
+		config.groupbardata.fg_color[0],
+		config.groupbardata.fg_color[1],
+		config.groupbardata.fg_color[2],
+		0.08f,
+	};
+
+	Client *cur = head;
 	while (cur) {
 		bool show = !c->mon->isoverview && cur->group_bar &&
 					client_wants_group_bar(cur) && TAGMATCH(c, c->mon) &&
-					ISNORMAL(c) && !c->isfullscreen;
+					ISNORMAL(c) && !c->isfullscreen &&
+					(cur->group_bar_shown || cur->group_bar_inset > 0);
 		if (!cur->group_bar) {
 			cur = cur->group_next;
 			continue;
@@ -4811,9 +4936,17 @@ void client_check_tab_node_visible(Client *c) {
 		wlr_scene_node_set_enabled(&cur->group_bar->scene->node, show);
 		mango_scene_node_set_ignore_hit(&cur->group_bar->scene->node, !show);
 		mango_bar_decoration_set_focus(cur->group_bar, show && focused);
+		mango_bar_decoration_set_focus_overlay(cur->group_bar,
+											   show && focused && count > 1,
+											   overlay);
 		mango_bar_decoration_set_close(cur->group_bar, show_close,
 									   config.group_bar_button_size,
 									   config.group_bar_button_margin);
+		mango_bar_decoration_set_minmax(
+			cur->group_bar, show && config.group_bar_buttons_enable &&
+								(cur == last));
+		mango_bar_decoration_set_maximized(cur->group_bar,
+										   cur->ismaximizescreen != 0);
 		cur = cur->group_next;
 	}
 }
@@ -4827,10 +4960,13 @@ bool client_has_open_popup(Client *c) {
 static void client_raise_group_tree(Client *c) {
 	Client *cur = client_group_head(c);
 	while (cur) {
-		if (cur->group_bar) {
-			wlr_scene_node_raise_to_top(&cur->group_bar->scene->node);
-		}
 		wlr_scene_node_raise_to_top(&cur->scene->node);
+		/* A bar riding in a drag card has another parent: leave it there. */
+		if (cur->group_bar && cur->group_bar->scene->node.parent ==
+								  cur->scene->node.parent) {
+			wlr_scene_node_place_above(&cur->group_bar->scene->node,
+									   &cur->scene->node);
+		}
 		cur = cur->group_next;
 	}
 }
@@ -4927,6 +5063,427 @@ Client *client_chain_head(Client *c, size_t prev_off) {
 Client *client_group_head(Client *c) {
 	return client_chain_head(c, CLIENT_GROUP_PREV_OFF);
 }
+
+/* ---------------- title bar autohide ---------------- */
+
+/*
+ * Every bar keeps its own state and its own deadlines, but all of them share
+ * three event loop timers that fire at the nearest deadline. No timer holds a
+ * Client, so a window closed mid-timer leaves nothing behind. Deadlines are
+ * uint32 milliseconds and 0 means none: compare differences, not values.
+ */
+
+static int group_bar_hide_cb(void *data);
+static int group_bar_reveal_cb(void *data);
+
+static bool group_bar_deadline_reached(uint32_t at, uint32_t now) {
+	return at != 0 && (int32_t)(now - at) >= 0;
+}
+
+/* Arm a shared timer for a deadline; 0 disarms it. */
+static void group_bar_arm(struct wl_event_source **timer,
+						  wl_event_loop_timer_func_t cb, uint32_t at) {
+	if (!*timer) {
+		if (!at) {
+			return;
+		}
+		*timer = wl_event_loop_add_timer(server.event_loop, cb, NULL);
+		if (!*timer) {
+			return;
+		}
+	}
+
+	int delay = 0;
+	if (at) {
+		delay = (int32_t)(at - get_now_in_ms());
+		/* wl_event_source_timer_update(0) disables the timer; an overdue
+		 * deadline must still fire, at the next turn. */
+		if (delay < 1) {
+			delay = 1;
+		}
+	}
+	wl_event_source_timer_update(*timer, delay);
+}
+
+static uint32_t group_bar_nearest(bool reveal) {
+	uint32_t nearest = 0;
+	Client *c;
+
+	wl_list_for_each(c, &server.clients, link) {
+		uint32_t at = reveal ? c->group_bar_reveal_at : c->group_bar_hide_at;
+		if (at && (!nearest || (int32_t)(at - nearest) < 0)) {
+			nearest = at;
+		}
+	}
+	return nearest;
+}
+
+static int32_t group_bar_target_inset(Client *c, bool shown) {
+	if (!shown || !client_wants_group_bar(c)) {
+		return 0;
+	}
+	return (int32_t)config.group_bar_height;
+}
+
+/* The frame stays where it is: a new inset only configures a shorter or taller
+ * surface and redraws. It is not an animation of c->geom. Until the client
+ * has the new size its buffers are scaled up to fill the surface box. */
+static void group_bar_set_inset(Client *c, int32_t inset) {
+	c->group_bar_inset = inset;
+	c->group_bar_settling = !client_is_x11(c);
+	if (c->mon && !c->mon->isoverview) {
+		resize(c, c->geom, (ResizeOpts){.interact = 0});
+	}
+}
+
+static void group_bar_slide_tick(void) {
+	uint32_t now = get_now_in_ms();
+	int32_t duration = config.group_bar_slide_ms;
+	Client *c, *tmp;
+
+	wl_list_for_each_safe(c, tmp, &server.clients, link) {
+		if (!c->group_bar_slide_started) {
+			continue;
+		}
+
+		int32_t from = c->group_bar_slide_from;
+		int32_t target = c->group_bar_slide_target;
+		int32_t inset = target;
+		uint32_t elapsed = now - c->group_bar_slide_started;
+
+		if ((int32_t)elapsed < duration) {
+			double eased =
+				find_animation_curve_at((double)elapsed / duration, MOVE);
+			inset = from + (int32_t)((target - from) * eased +
+									 (target > from ? 0.5 : -0.5));
+		} else {
+			c->group_bar_slide_started = 0;
+		}
+
+		if (inset != c->group_bar_inset) {
+			group_bar_set_inset(c, inset);
+		}
+	}
+}
+
+static bool group_bar_sliding(void) {
+	Client *c;
+
+	wl_list_for_each(c, &server.clients, link) {
+		if (c->group_bar_slide_started) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static int group_bar_slide_cb(void *data) {
+	group_bar_slide_tick();
+
+	/* About one frame at a time, and only while a slide is running. */
+	group_bar_arm(&server.group_bar_slide_timer, group_bar_slide_cb,
+				  group_bar_sliding() ? get_now_in_ms() + 16 : 0);
+	return 0;
+}
+
+/* Is the pointer in this window's reveal zone: the top border, the bar while
+ * it shows, or the top `group_bar_reveal_px` of the surface while it is
+ * hidden. */
+static bool group_bar_pointer_in_zone(Client *c, double x, double y) {
+	if (!c->mon) {
+		return false;
+	}
+
+	int32_t inset = client_group_bar_inset(c);
+	int32_t bottom = c->geom.y + (int32_t)c->bw +
+					(inset > 0 ? inset : config.group_bar_reveal_px);
+	return x >= c->geom.x && x < c->geom.x + c->geom.width &&
+		   y >= c->geom.y && y < bottom;
+}
+
+void client_group_bar_hold(Client *c) {
+	if (!c) {
+		return;
+	}
+
+	for (Client *it = client_group_head(c); it; it = it->group_next) {
+		it->group_bar_hide_at = 0;
+	}
+}
+
+void client_group_bar_schedule_hide(Client *c) {
+	if (!config.group_bar_autohide || !c || !c->group_bar ||
+		!c->group_bar_shown) {
+		return;
+	}
+
+	/* Under the pointer it stays; moving off the bar starts the timer. */
+	if (group_bar_pointer_in_zone(c, server.cursor->x, server.cursor->y)) {
+		return;
+	}
+	if (c->group_bar_hide_at) {
+		return;
+	}
+
+	uint32_t at = get_now_in_ms() + config.group_bar_autohide_ms;
+	for (Client *it = client_group_head(c); it; it = it->group_next) {
+		it->group_bar_hide_at = at;
+	}
+	group_bar_arm(&server.group_bar_hide_timer, group_bar_hide_cb, at);
+}
+
+static void client_group_bar_cancel_reveal(Client *c) {
+	for (Client *it = client_group_head(c); it; it = it->group_next) {
+		it->group_bar_reveal_at = 0;
+	}
+}
+
+static void group_bar_schedule_reveal(Client *c) {
+	if (c->group_bar_reveal_at || c->group_bar_shown || c->isfullscreen ||
+		!client_wants_group_bar(c)) {
+		return;
+	}
+
+	uint32_t at = get_now_in_ms() + config.group_bar_reveal_delay_ms;
+	for (Client *it = client_group_head(c); it; it = it->group_next) {
+		it->group_bar_reveal_at = at;
+	}
+	group_bar_arm(&server.group_bar_reveal_timer, group_bar_reveal_cb, at);
+}
+
+/* A bar that is in use stays: a press, a drag that began on it, the window
+ * menu for its group, or a double-click still pending. */
+static bool group_bar_held(Client *c) {
+	if (server.cursor_mode != CurNormal || server.group_bar_drag_pending ||
+		server.group_bar_pressed_bar) {
+		return true;
+	}
+
+	Client *head = client_group_head(c);
+	Client *menu = window_menu_client();
+	MangoBarDecoration *last = server.group_bar_last_click_bar;
+	return (menu && client_group_head(menu) == head) ||
+		   (last && last->node_data &&
+			client_group_head(last->node_data) == head &&
+			(int32_t)(get_now_in_ms() - server.group_bar_last_click_ms) <=
+				config.group_bar_double_click_ms);
+}
+
+static int group_bar_hide_cb(void *data) {
+	uint32_t now = get_now_in_ms();
+	Client *c, *tmp;
+
+	wl_list_for_each_safe(c, tmp, &server.clients, link) {
+		/* Members share the head's deadline and it hides them all. */
+		if (client_group_head(c) != c ||
+			!group_bar_deadline_reached(c->group_bar_hide_at, now)) {
+			continue;
+		}
+
+		client_group_bar_hold(c);
+		if (group_bar_held(c)) {
+			client_group_bar_schedule_hide(c);
+		} else {
+			client_group_bar_set_shown(c, false, true);
+		}
+	}
+
+	group_bar_arm(&server.group_bar_hide_timer, group_bar_hide_cb,
+				  group_bar_nearest(false));
+	return 0;
+}
+
+static int group_bar_reveal_cb(void *data) {
+	uint32_t now = get_now_in_ms();
+	Client *c, *tmp;
+
+	wl_list_for_each_safe(c, tmp, &server.clients, link) {
+		if (client_group_head(c) != c ||
+			!group_bar_deadline_reached(c->group_bar_reveal_at, now)) {
+			continue;
+		}
+
+		/* Only a pointer that rested there reveals the bar. */
+		if (group_bar_pointer_in_zone(c, server.cursor->x,
+									  server.cursor->y)) {
+			client_group_bar_set_shown(c, true, true);
+		} else {
+			client_group_bar_cancel_reveal(c);
+		}
+	}
+
+	group_bar_arm(&server.group_bar_reveal_timer, group_bar_reveal_cb,
+				  group_bar_nearest(true));
+	return 0;
+}
+
+void client_group_bar_set_shown(Client *c, bool shown, bool animate) {
+	if (!c || !c->group_bar) {
+		return;
+	}
+
+	uint32_t now = get_now_in_ms();
+	int32_t target = group_bar_target_inset(c, shown);
+	bool slide = animate && config.group_bar_slide_ms > 0;
+
+	for (Client *it = client_group_head(c); it; it = it->group_next) {
+		it->group_bar_shown = shown;
+		it->group_bar_hide_at = 0;
+		it->group_bar_reveal_at = 0;
+		it->group_bar_slide_target = target;
+
+		if (slide && it->group_bar_inset != target) {
+			it->group_bar_slide_from = it->group_bar_inset;
+			it->group_bar_slide_started = now;
+		} else {
+			it->group_bar_slide_started = 0;
+			if (it->group_bar_inset != target) {
+				group_bar_set_inset(it, target);
+			}
+		}
+	}
+
+	group_bar_slide_tick();
+
+	for (Client *it = client_group_head(c); it; it = it->group_next) {
+		it->need_output_flush = true;
+	}
+	if (group_bar_sliding()) {
+		group_bar_arm(&server.group_bar_slide_timer, group_bar_slide_cb,
+					  now + 1);
+	} else {
+		request_fresh_all_monitors();
+	}
+}
+
+/* Pointer motion, with what is under the pointer: the window `hit` and, when
+ * it is on a title bar, that `bar`. */
+void client_group_bar_pointer_motion(Client *hit, MangoBarDecoration *bar) {
+	if (!config.group_bar_autohide) {
+		return;
+	}
+
+	Client *in = NULL;
+	if (bar && bar->node_data) {
+		in = bar->node_data;
+	} else if (hit && group_bar_pointer_in_zone(hit, server.cursor->x,
+											   server.cursor->y)) {
+		in = hit;
+	}
+	Client *zone = client_group_head(in);
+
+	/* Whatever the pointer is doing to another bar does not hide this one. */
+	bool busy = server.cursor_mode != CurNormal ||
+				server.group_bar_drag_pending ||
+				server.group_bar_pressed_bar || window_menu_is_active();
+
+	Client *c;
+	wl_list_for_each(c, &server.clients, link) {
+		if (client_group_head(c) != c || !c->group_bar || c->iskilling) {
+			continue;
+		}
+
+		if (c == zone) {
+			if (c->group_bar_shown) {
+				client_group_bar_hold(c);
+			} else {
+				group_bar_schedule_reveal(c);
+			}
+		} else {
+			client_group_bar_cancel_reveal(c);
+			if (c->group_bar_shown && !busy) {
+				client_group_bar_schedule_hide(c);
+			}
+		}
+	}
+}
+
+/* At map, once the window rules are known. */
+void client_group_bar_init(Client *c) {
+	if (!c || !c->group_bar) {
+		return;
+	}
+
+	client_kde_decoration_attach(c);
+	c->group_bar_wanted = client_wants_group_bar(c);
+	c->group_bar_shown = c->group_bar_wanted;
+	c->group_bar_inset =
+		c->group_bar_wanted ? (int32_t)config.group_bar_height : 0;
+
+	if (c->group_bar_inset > 0) {
+		/* The frame holds the bar, so the app keeps the size it asked for.
+		 * A tiled X11 window has already been laid out by now: its geom is
+		 * the tile, which must not grow a bar. Only saved floating sizes
+		 * take the inset, and c->geom follows when it is still the float. */
+		bool geom_is_float =
+			c->geom.x == c->float_geom.x && c->geom.y == c->float_geom.y &&
+			c->geom.width == c->float_geom.width &&
+			c->geom.height == c->float_geom.height;
+		c->float_geom.height += c->group_bar_inset;
+		c->overview_backup_geom.height += c->group_bar_inset;
+		if (geom_is_float) {
+			c->geom.height += c->group_bar_inset;
+		}
+	}
+}
+
+/* The decision for this window changed: apply it at once. */
+void client_group_bar_recheck(Client *c) {
+	if (!c || !c->group_bar) {
+		return;
+	}
+
+	bool wanted = client_wants_group_bar(c);
+	if (wanted == c->group_bar_wanted) {
+		return;
+	}
+	c->group_bar_wanted = wanted;
+	client_group_bar_set_shown(c, wanted, false);
+}
+
+/* The config was reloaded: a shown bar follows a new height, and a bar that
+ * is no longer autohidden comes back. */
+void client_group_bar_sync_config(Client *c) {
+	if (!c || !c->group_bar || client_group_head(c) != c) {
+		return;
+	}
+
+	if (!c->group_bar_shown) {
+		if (!config.group_bar_autohide && c->group_bar_wanted) {
+			client_group_bar_set_shown(c, true, true);
+		}
+		return;
+	}
+	if (c->group_bar_inset != (int32_t)config.group_bar_height) {
+		client_group_bar_set_shown(c, true, true);
+	}
+}
+
+/* A window joined a group: the strip shows and hides as one, so it takes the
+ * group's state. */
+void client_group_bar_adopt(Client *c) {
+	if (!c || !c->group_bar) {
+		return;
+	}
+
+	Client *src = c->group_next ? c->group_next : c->group_prev;
+	if (!src) {
+		client_group_bar_recheck(c);
+		return;
+	}
+
+	c->group_bar_wanted = src->group_bar_wanted;
+	c->group_bar_shown = src->group_bar_shown;
+	c->group_bar_hide_at = src->group_bar_hide_at;
+	c->group_bar_reveal_at = src->group_bar_reveal_at;
+	c->group_bar_slide_from = src->group_bar_slide_from;
+	c->group_bar_slide_target = src->group_bar_slide_target;
+	c->group_bar_slide_started = src->group_bar_slide_started;
+	if (c->group_bar_inset != src->group_bar_inset) {
+		group_bar_set_inset(c, src->group_bar_inset);
+	}
+}
+
 
 bool client_is_group_member(const Client *c) {
 	return c && (c->group_prev || c->group_next);
@@ -5118,10 +5675,12 @@ void client_get_x11_geometry(Client *c, struct wlr_box *xgeo) {
 	} else {
 		/* Others (non-fullscreen, xwayland_ignore_scale off, unmanaged):
 		 * logical geometry -> physical coordinates, X11 renders 1:1. */
+		int32_t inset = client_group_bar_inset(c);
 		xgeo->x = c->geom.x + (int32_t)c->bw;
-		xgeo->y = c->geom.y + (int32_t)c->bw;
+		xgeo->y = c->geom.y + (int32_t)c->bw + inset;
 		xgeo->width = c->geom.width - 2 * (int32_t)c->bw;
-		xgeo->height = c->geom.height - 2 * (int32_t)c->bw;
+		xgeo->height = MANGO_MAX(1, c->geom.height - 2 * (int32_t)c->bw -
+										inset);
 		xwayland_logical_to_x11(xgeo, c->xwayland_scale);
 	}
 }
@@ -5271,7 +5830,9 @@ void handle_xwayland_surface_request_configure(struct wl_listener *listener,
 		new_geo.x = new_geo.x - c->bw;
 		new_geo.y = new_geo.y - c->bw;
 		new_geo.width = new_geo.width + c->bw * 2;
-		new_geo.height = new_geo.height + c->bw * 2;
+		/* The client's request is its surface box; the frame around it
+		 * also holds the title bar while one is shown. */
+		new_geo.height = new_geo.height + c->bw * 2 + client_group_bar_inset(c);
 		fix_xwayland_coordinate(&new_geo);
 
 		resize(c,
@@ -5296,6 +5857,7 @@ void handle_new_xwayland_surface(struct wl_listener *listener, void *data) {
 	c = xsurface->data = ecalloc(1, sizeof(*c));
 	c->animation_type_open = ANIM_TYPE_UNSET;
 	c->animation_type_close = ANIM_TYPE_UNSET;
+	c->group_bar_rule = -1;
 	c->surface.xwayland = xsurface;
 	c->type = X11;
 	wl_list_init(&c->popups);
@@ -5313,6 +5875,8 @@ void handle_new_xwayland_surface(struct wl_listener *listener, void *data) {
 		   handle_client_request_fullscreen);
 	LISTEN(&xsurface->events.set_hints, &c->set_hints,
 		   handle_xwayland_surface_set_hints);
+	LISTEN(&xsurface->events.set_decorations, &c->set_decorations,
+		   handle_xwayland_surface_set_decorations);
 	LISTEN(&xsurface->events.set_title, &c->set_title, handle_client_set_title);
 	LISTEN(&xsurface->events.request_maximize, &c->maximize,
 		   handle_client_request_maximize);
@@ -5414,6 +5978,14 @@ void handle_xwayland_ready(struct wl_listener *listener, void *data) {
 	  and we need to wait the xwayland completely inited
 	 */
 	wl_event_source_timer_update(server.sync_keymap, 500);
+}
+
+void handle_xwayland_surface_set_decorations(struct wl_listener *listener,
+										   void *data) {
+	Client *c = wl_container_of(listener, c, set_decorations);
+
+	/* Motif hints can arrive after the window maps. */
+	client_group_bar_recheck(c);
 }
 
 void handle_xwayland_surface_set_geometry(struct wl_listener *listener,

@@ -274,6 +274,14 @@ void client_drag_card_layout(Client *c) {
 		.width = MANGO_MAX(1, card.width - 2 * border_x),
 		.height = MANGO_MAX(1, card.height - 2 * border_y),
 	};
+	/* local: the title bar is the frame's top inset. Its strip (drawn by
+	 * client_draw_group_bar above) takes the top of the content box and the
+	 * app goes below it, as in the window itself. */
+	int32_t bar_inset = (int32_t)lround(client_group_bar_inset(c) * scale_y);
+	if (bar_inset > 0 && bar_inset < content.height) {
+		content.y += bar_inset;
+		content.height -= bar_inset;
+	}
 
 	struct wlr_box geometry = {0};
 	client_get_geometry(c, &geometry);
@@ -700,7 +708,9 @@ void client_drag_motion_wsov(double x, double y) {
 }
 
 bool client_drag_finish_on_group(Client *c, double x, double y) {
-	if (!c || server.cursor_mode != CurMove || !c->drag_to_tile)
+	/* local: a title-bar drag of a floating window may join a group too. */
+	if (!c || server.cursor_mode != CurMove ||
+		!(c->drag_to_tile || c->drag_from_bar))
 		return false;
 
 	Client *target = client_drag_group_bar_target_at(x, y, c);
@@ -714,6 +724,7 @@ bool client_drag_finish_on_group(Client *c, double x, double y) {
 	server.start_drag_window = false;
 	client_drag_restore_state(c);
 	c->drag_to_tile = false;
+	c->drag_from_bar = false;
 	if (server.drop_client) {
 		server.drop_client->enable_drop_area_draw = false;
 		client_set_drop_area(server.drop_client);

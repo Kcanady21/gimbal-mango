@@ -736,9 +736,11 @@ void setup(void) {
 	wlr_scene_node_set_enabled(&server.locked_bg->node, false);
 
 	/* Use decoration protocols to negotiate server-side decorations */
+	struct wlr_server_decoration_manager *kde_decoration_manager =
+		wlr_server_decoration_manager_create(server.display);
 	wlr_server_decoration_manager_set_default_mode(
-		wlr_server_decoration_manager_create(server.display),
-		WLR_SERVER_DECORATION_MANAGER_MODE_SERVER);
+		kde_decoration_manager, WLR_SERVER_DECORATION_MANAGER_MODE_SERVER);
+	server_decoration_manager_init(kde_decoration_manager);
 	server.decoration_manager =
 		wlr_xdg_decoration_manager_v1_create(server.display);
 	wl_signal_add(&server.decoration_manager->events.new_toplevel_decoration,
