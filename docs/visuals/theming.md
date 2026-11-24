@@ -68,22 +68,46 @@ You can also color-code windows based on their state:
 ### Group Bar
 | Setting | Default | Description |
 | :--- | :--- | :--- |
-| `always_show_group_bar` | `0` | Show the group bar on every window. |
-| `group_bar_height` | `33` | Group bar height. |
-| `group_bar_close_button_enable` | `0` | Show the close button. Independent of `always_show_group_bar`. |
-| `group_bar_button_size` | `16` | Close button size in px. |
-| `group_bar_button_margin` | `4` | Close button inset from the right edge in px. |
-| `group_bar_button_color` | `0xad401fff` | Close button colour. |
-| `group_bar_decorate_fg_color` | `0xc0caf5ff` | text color.
-| `group_bar_decorate_bg_color` | `0x1d2021ff` | background color.|
-| `group_bar_decorate_focus_fg_color` | `0x9ece6aff` | text color for focus. |
-| `group_bar_decorate_focus_bg_color` | `0x3c3836ff` | background color for focus.|
-| `group_bar_decorate_border_color` | `0x3b4261ff` | border color.|
-| `group_bar_decorate_border_width` | `4` | border width.|
-| `group_bar_decorate_corner_radius` | `5` | corner radius.|
-| `group_bar_decorate_padding_x` | `0` | horizontal padding.|
-| `group_bar_decorate_padding_y` | `0` | vertical padding.|
-| `group_bar_decorate_font_desc` | `monospace Bold 13` | font set.|
+| `always_show_group_bar` | `0` | Show the title bar on every window the compositor decorates (and on every grouped window). |
+| `group_bar_height` | `33` | Title bar height. The top `group_bar_height` of the window frame is the bar; the app surface sits below it. |
+| `group_bar_close_button_enable` | `0` | Show the close button in the title bar. |
+| `group_bar_buttons_enable` | `1` | Show the minimize and maximize/restore buttons at the right end of the bar. |
+| `group_bar_button_size` | `24` | Button hit circle in px. Glyphs are drawn at about `0.58 * size`. |
+| `group_bar_button_margin` | `4` | Inset of the button row from the right edge in px. |
+| `group_bar_button_color` | `0x00000000` | Close button hover circle colour. Fully transparent (the default) means "follow `urgent_color`". |
+| `group_bar_opacity` | `0.85` | Opacity of the `root_color` tint over the bar's blur. With `blur=0` this is a flat tint. |
+| `group_bar_title_font` | `sans Bold 11` | Title font. |
+| `group_bar_double_click_ms` | `400` | Two presses within this time and 5 px on the same bar toggle maximize. |
+| `group_bar_autohide` | `1` | Hide each bar after the pointer leaves; `0` keeps every bar shown. |
+| `group_bar_autohide_ms` | `1500` | Delay before a bar hides (clamped 300–10000). |
+| `group_bar_reveal_delay_ms` | `150` | How long the pointer must rest at the window's top before the bar appears. |
+| `group_bar_reveal_px` | `6` | Height of the app surface top edge that counts as the reveal zone, below the border. |
+| `group_bar_slide_ms` | `150` | Show/hide slide duration. |
+| `group_bar_decorate_fg_color` | `0xc0caf5ff` | Title text colour; unfocused titles use 60% alpha. |
+| `group_bar_decorate_padding_x` | `0` | Extra horizontal padding around the title. |
+| `group_bar_decorate_bg_color` | `0x1d2021ff` | No longer used by the title bar (see `group_bar_opacity`). |
+| `group_bar_decorate_focus_fg_color` | `0x9ece6aff` | No longer used by the title bar. |
+| `group_bar_decorate_focus_bg_color` | `0x3c3836ff` | No longer used by the title bar; focus is the frame border plus the title alpha. |
+| `group_bar_decorate_border_color` | `0x3b4261ff` | No longer used; the bar has no outline. |
+| `group_bar_decorate_border_width` | `4` | No longer used; the bar has no outline. |
+| `group_bar_decorate_corner_radius` | `5` | No longer used; the bar follows `border_radius`. |
+| `group_bar_decorate_padding_y` | `0` | No longer used; the title is centred vertically. |
+| `group_bar_decorate_font_desc` | `monospace Bold 13` | No longer used by the title bar; see `group_bar_title_font`. |
+
+The title bar is a top inset of the window frame: the border goes around the
+bar and the app together, and showing or hiding the bar never moves the frame
+or its neighbours. It appears on windows whose decorations the compositor
+owns (an X11 window that asks for decorations, or a Wayland window that
+negotiates server-side xdg-decoration / KDE server_decoration), and on every
+grouped window. Windows that draw their own title bar (for example GTK4
+apps with an xdg-decoration object in client mode, or no object at all) get
+none. Use the `group_bar` window rule to force it on or off per window.
+
+The right end of the bar holds minimize, maximize/restore and close, in that
+order from left to right; each can be switched off with
+`group_bar_buttons_enable` / `group_bar_close_button_enable`. A grouped strip
+is split into one segment per member, each with its own close button, and the
+focused segment gets a subtle overlay in the text colour.
 
 ### Auto Tab Bar
 | Setting | Default | Description |
