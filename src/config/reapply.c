@@ -145,6 +145,12 @@ void reapply_property(void) {
 					apply_fixed_rule_properties(c, r);
 				}
 			}
+
+			/* The rules above can force group_bar:0/1, so re-evaluate the
+			 * bar after they have been applied. */
+			client_set_group_bar_config(c);
+			client_group_bar_recheck(c);
+			client_group_bar_sync_config(c);
 		}
 	}
 }

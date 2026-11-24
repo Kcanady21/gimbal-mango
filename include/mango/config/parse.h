@@ -196,6 +196,8 @@ typedef struct {
 	int32_t no_force_center;
 	int32_t isterm;
 	int32_t allow_csd;
+	/* -1 = automatic (decoration negotiation), 0/1 forces the title bar. */
+	int32_t group_bar_rule;
 	int32_t force_fakemaximize;
 	int32_t force_tiled_state;
 	int32_t force_tearing;
@@ -565,9 +567,18 @@ typedef struct {
 	uint32_t title_message_bar_gap;
 	int32_t always_show_group_bar;
 	int32_t group_bar_close_button_enable;
+	int32_t group_bar_buttons_enable;
 	uint32_t group_bar_button_size;
 	uint32_t group_bar_button_margin;
 	float group_bar_button_color[4];
+	float group_bar_opacity;
+	char *group_bar_title_font;
+	int32_t group_bar_double_click_ms;
+	int32_t group_bar_autohide;
+	int32_t group_bar_autohide_ms;
+	int32_t group_bar_reveal_delay_ms;
+	int32_t group_bar_reveal_px;
+	int32_t group_bar_slide_ms;
 	float scratchpad_width_ratio;
 	float scratchpad_height_ratio;
 	float special_dim;

@@ -582,7 +582,6 @@ void scroller(Monitor *m) {
 
 void vertical_scroller(Monitor *m) {
 	uint32_t tag = get_mon_curtag(m);
-	int32_t bar_height = 0;
 	struct TagScrollerState *st = ensure_scroller_state(m, tag);
 	Client *c = NULL;
 	float scroller_default_proportion_single =
@@ -779,12 +778,7 @@ void vertical_scroller(Monitor *m) {
 		scroller_arrange_stack_vertical_node(heads[focus_index], target_geom,
 											 cur_gappih);
 	} else {
-		bar_height =
-			!root_client->isfullscreen && client_wants_group_bar(root_client)
-				? config.group_bar_height
-				: 0;
-
-		target_geom.y = root_client->geom.y - bar_height;
+		target_geom.y = root_client->geom.y;
 		vertical_check_scroller_root_inside_mon(heads[focus_index]->client,
 												&target_geom);
 		scroller_arrange_stack_vertical_node(heads[focus_index], target_geom,
@@ -798,14 +792,8 @@ void vertical_scroller(Monitor *m) {
 		up_geom.height = max_client_height * cur->scroller_proportion;
 		vertical_scroll_adjust_fullandmax(cur->client, &up_geom);
 
-		bar_height =
-			!heads[focus_index - i + 1]->client->isfullscreen &&
-					client_wants_group_bar(heads[focus_index - i + 1]->client)
-				? config.group_bar_height
-				: 0;
-
 		up_geom.y = heads[focus_index - i + 1]->client->geom.y - cur_gappiv -
-					up_geom.height - bar_height;
+					up_geom.height;
 		scroller_arrange_stack_vertical_node(cur, up_geom, cur_gappih);
 	}
 

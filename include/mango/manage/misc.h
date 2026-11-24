@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+struct wlr_server_decoration_manager;
+
 pid_t get_parent_process(pid_t p);
 int32_t is_descendant_process(pid_t p, pid_t c);
 void get_layout_abbr(char *abbr, const char *full_name);
@@ -43,6 +45,10 @@ void handle_ext_image_copy_capture_new_session(struct wl_listener *listener,
 											   void *data);
 void handle_xdg_decoration_mode_request(struct wl_listener *listener,
 										void *data);
+void server_decoration_manager_init(
+	struct wlr_server_decoration_manager *mgr);
+/* Follows the client's KDE server-decoration object, if it has one. */
+void client_kde_decoration_attach(Client *c);
 void handle_drm_lease_request(struct wl_listener *listener, void *data);
 void handle_request_set_primary_selection(struct wl_listener *listener,
 										  void *data);
