@@ -183,6 +183,9 @@ void reapply_tagrule(void) {
 
 void reset_option(void) {
 	pointer_cursor_activity();
+	/* A reload can turn hover-to-group off or change its delay while a drag
+	 * is live; drop the pending dwell rather than keep a stale deadline. */
+	pointer_group_drop_cancel();
 	reset_keyboard_layout();
 	reset_blur_params();
 	set_env_without_display();

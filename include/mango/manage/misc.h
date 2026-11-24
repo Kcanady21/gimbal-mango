@@ -47,6 +47,7 @@ void handle_xdg_decoration_mode_request(struct wl_listener *listener,
 										void *data);
 void server_decoration_manager_init(
 	struct wlr_server_decoration_manager *mgr);
+void server_decoration_manager_cleanup(void);
 /* Follows the client's KDE server-decoration object, if it has one. */
 void client_kde_decoration_attach(Client *c);
 void handle_drm_lease_request(struct wl_listener *listener, void *data);

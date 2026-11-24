@@ -1114,6 +1114,8 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 		config->group_bar_reveal_px = atoi(value);
 	} else if (strcmp(key, "group_bar_slide_ms") == 0) {
 		config->group_bar_slide_ms = atoi(value);
+	} else if (strcmp(key, "group_drop_hover_ms") == 0) {
+		config->group_drop_hover_ms = atoi(value);
 	} else if (strcmp(key, "group_bar_button_size") == 0) {
 		config->group_bar_button_size = atoi(value);
 	} else if (strcmp(key, "group_bar_button_margin") == 0) {
@@ -2704,6 +2706,7 @@ void set_value_default() {
 	config.group_bar_reveal_delay_ms = 150;
 	config.group_bar_reveal_px = 6;
 	config.group_bar_slide_ms = 150;
+	config.group_drop_hover_ms = 1500;
 	/* Fully transparent means "not set": the close button's hover circle
 	 * then follows urgent_color (client_set_group_bar_config). */
 	config.group_bar_button_color[0] = 0.0f;
@@ -3189,6 +3192,13 @@ void override_config(void) {
 		CLAMP_INT(config.group_bar_reveal_px, 0, 100);
 	config.group_bar_slide_ms =
 		CLAMP_INT(config.group_bar_slide_ms, 0, 2000);
+	/* 0 disables hover-to-group; anything else is a dwell delay. */
+	if (config.group_drop_hover_ms < 0) {
+		config.group_drop_hover_ms = 0;
+	} else if (config.group_drop_hover_ms > 0) {
+		config.group_drop_hover_ms =
+			CLAMP_INT(config.group_drop_hover_ms, 300, 5000);
+	}
 	config.group_bar_button_size =
 		CLAMP_INT(config.group_bar_button_size, 4, 64);
 	config.group_bar_button_margin =

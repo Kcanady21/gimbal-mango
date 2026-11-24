@@ -2213,6 +2213,8 @@ void init_client_properties(Client *c) {
 	c->grid_col_per = 1.0f;
 	c->grid_row_per = 1.0f;
 	c->jump_label_node = NULL;
+	c->group_drop_area = NULL;
+	c->group_drop_label = NULL;
 	c->group_bar = NULL;
 	c->tab_bar = NULL;
 	c->dim_node = NULL;
@@ -2460,6 +2462,7 @@ void handle_client_map(struct wl_listener *listener, void *data) {
 	client_add_group_bar(c);
 	client_add_tab_bar(c);
 	client_add_jump_label_node(c);
+	client_add_group_drop_indicator(c);
 	client_add_dim_node(c);
 
 	c->droparea = wlr_scene_rect_create(c->scene, 0, 0, (float[4]){0});
@@ -2837,6 +2840,12 @@ void handle_client_unmap(struct wl_listener *listener, void *data) {
 		c->jump_label_node = NULL;
 	}
 
+	if (c->group_drop_label) {
+		mango_jump_label_node_destroy(c->group_drop_label);
+		c->group_drop_label = NULL;
+	}
+	c->group_drop_area = NULL;
+
 	client_remove_group_bar(c);
 	client_remove_tab_bar(c);
 
@@ -2870,6 +2879,10 @@ void handle_client_destroy(struct wl_listener *listener, void *data) {
 	/* Called when the xdg_toplevel is destroyed. */
 	Client *c = wl_container_of(listener, c, destroy);
 	client_drag_card_cancel(c);
+	if (server.group_drop_candidate &&
+		(server.group_drop_candidate == c ||
+		 client_group_head(server.group_drop_candidate) == client_group_head(c)))
+		pointer_group_drop_cancel();
 	wl_list_remove(&c->destroy.link);
 	wl_list_remove(&c->set_title.link);
 	wl_list_remove(&c->fullscreen.link);
@@ -4668,6 +4681,83 @@ void client_add_jump_label_node(Client *c) {
 	wlr_scene_node_set_enabled(&c->jump_label_node->scene->node, false);
 }
 
+/* The label sits on the drop_color fill, so it takes the title text colour
+ * and a dark chip rather than the jump label's own palette. */
+static void group_drop_label_data(DecorateDrawData *data) {
+	*data = config.jumplabeldata;
+	memcpy(data->fg_color, config.groupbardata.fg_color,
+		   sizeof(data->fg_color));
+	memcpy(data->focus_fg_color, config.groupbardata.fg_color,
+		   sizeof(data->focus_fg_color));
+	memcpy(data->bg_color, config.rootcolor, sizeof(data->bg_color));
+	data->bg_color[3] = 0.9f;
+	memset(data->border_color, 0, sizeof(data->border_color));
+	data->border_width = 0;
+	data->corner_radius = 8;
+	data->padding_x = 12;
+	data->padding_y = 4;
+}
+
+void client_add_group_drop_indicator(Client *c) {
+	c->group_drop_area =
+		wlr_scene_rect_create(c->scene, 0, 0, config.dropcolor);
+	if (c->group_drop_area) {
+		wlr_scene_node_set_position(&c->group_drop_area->node, 0, 0);
+		wlr_scene_node_set_enabled(&c->group_drop_area->node, false);
+	}
+
+	DecorateDrawData data;
+	group_drop_label_data(&data);
+	c->group_drop_label = mango_jump_label_node_create(c->scene, data);
+	if (c->group_drop_label) {
+		wlr_scene_node_set_enabled(&c->group_drop_label->scene->node, false);
+	}
+}
+
+void client_group_drop_indicator(Client *c, bool show) {
+	if (!c || !c->group_drop_area)
+		return;
+
+	if (!show) {
+		wlr_scene_node_set_enabled(&c->group_drop_area->node, false);
+		if (c->group_drop_label)
+			wlr_scene_node_set_enabled(&c->group_drop_label->scene->node,
+									   false);
+		c->need_output_flush = true;
+		return;
+	}
+
+	wlr_scene_rect_set_color(c->group_drop_area, config.dropcolor);
+	wlr_scene_rect_set_size(c->group_drop_area, c->geom.width,
+							c->geom.height);
+	wlr_scene_rect_set_corner_radii(c->group_drop_area,
+									corner_radii_all(config.border_radius));
+	wlr_scene_node_set_position(&c->group_drop_area->node, 0, 0);
+	wlr_scene_node_raise_to_top(&c->group_drop_area->node);
+	wlr_scene_node_set_enabled(&c->group_drop_area->node, true);
+
+	if (c->group_drop_label) {
+		float scale = (c->mon && c->mon->wlr_output)
+						  ? c->mon->wlr_output->scale
+						  : 1.0f;
+		mango_jump_label_node_update(c->group_drop_label, "Group", scale);
+		int32_t lw = c->group_drop_label->logical_width;
+		int32_t lh = c->group_drop_label->logical_height;
+		/* The dragged window can cover the candidate's centre. Put the
+		 * label in a top layer at the frame's global centre so the hint
+		 * stays visible; the fill stays under the dragged window. */
+		wlr_scene_node_reparent(&c->group_drop_label->scene->node,
+								server.layers[LyrOverlay]);
+		wlr_scene_node_set_position(
+			&c->group_drop_label->scene->node,
+			c->geom.x + (c->geom.width - lw) / 2,
+			c->geom.y + (c->geom.height - lh) / 2);
+		wlr_scene_node_raise_to_top(&c->group_drop_label->scene->node);
+		wlr_scene_node_set_enabled(&c->group_drop_label->scene->node, true);
+	}
+	c->need_output_flush = true;
+}
+
 // scene layer a client belongs to; only clients actually tagged with tag 0
 // belong to the special layers
 uint32_t client_target_layer(Client *c) {
@@ -5035,11 +5125,21 @@ void client_set_group_mon(Client *c, Monitor *m) {
 }
 
 void client_set_group_config(Client *c) {
+	DecorateDrawData drop_data;
+	group_drop_label_data(&drop_data);
 	Client *cur = client_group_head(c);
 	while (cur) {
 		mango_jump_label_node_apply_config(cur->jump_label_node,
 										   &config.jumplabeldata);
+		/* Upstream's helper owns the tile drop-area colour; Kyle's group
+		 * hover indicator keeps its own (non-premultiplied) colour. */
 		client_set_drop_area_color(cur);
+		if (cur->group_drop_label) {
+			mango_jump_label_node_apply_config(cur->group_drop_label,
+											   &drop_data);
+		}
+		if (cur->group_drop_area)
+			wlr_scene_rect_set_color(cur->group_drop_area, config.dropcolor);
 		wlr_scene_rect_set_color(cur->splitindicator[0], config.splitcolor);
 		wlr_scene_rect_set_color(cur->splitindicator[1], config.splitcolor);
 		client_set_group_bar_config(cur);

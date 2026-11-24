@@ -78,6 +78,7 @@ You can also color-code windows based on their state:
 | `group_bar_opacity` | `0.85` | Opacity of the `root_color` tint over the bar's blur. With `blur=0` this is a flat tint. |
 | `group_bar_title_font` | `sans Bold 11` | Title font. |
 | `group_bar_double_click_ms` | `400` | Two presses within this time and 5 px on the same bar toggle maximize. |
+| `group_drop_hover_ms` | `1500` | Rest this long over another window while dragging to arm grouping (`0` disables it; clamped 300–5000). |
 | `group_bar_autohide` | `1` | Hide each bar after the pointer leaves; `0` keeps every bar shown. |
 | `group_bar_autohide_ms` | `1500` | Delay before a bar hides (clamped 300–10000). |
 | `group_bar_reveal_delay_ms` | `150` | How long the pointer must rest at the window's top before the bar appears. |
@@ -108,6 +109,13 @@ order from left to right; each can be switched off with
 `group_bar_buttons_enable` / `group_bar_close_button_enable`. A grouped strip
 is split into one segment per member, each with its own close button, and the
 focused segment gets a subtle overlay in the text colour.
+
+Grouping is armed by hovering, not by dropping on a bar. While a window is
+dragged by its bar or with `Super`, rest the pointer over another window
+(its body, border or bar) for `group_drop_hover_ms`; the candidate fills with
+`drop_color` and shows a centred **Group** label, and releasing there joins
+the two as tabs. Moving off the candidate cancels the arm. A quick drag never
+groups, and a `traditional` snap strip or corner always wins over the dwell.
 
 ### Auto Tab Bar
 | Setting | Default | Description |

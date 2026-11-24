@@ -807,6 +807,13 @@ void server_decoration_manager_init(struct wlr_server_decoration_manager *mgr) {
 	}
 }
 
+void server_decoration_manager_cleanup(void) {
+	if (kde_decoration_manager) {
+		wl_list_remove(&new_kde_decoration.link);
+		kde_decoration_manager = NULL;
+	}
+}
+
 /* Clients create their decoration object before the surface's first
  * commit, when the surface does not resolve to a client yet. At map it
  * does, so the object is looked up then. */
