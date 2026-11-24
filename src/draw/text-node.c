@@ -881,13 +881,14 @@ static void titlebar_clip_buffer(MangoBarDecoration *node,
 		return;
 	}
 
-	struct wlr_fbox src = buffer->src_box;
-	if (wlr_fbox_empty(&src)) {
-		src = (struct wlr_fbox){.width = pixel_w, .height = pixel_h};
-	}
-	src.y += (y0 - y) * src.height / h;
-	src.height = (y1 - y0) * src.height / h;
-
+	/* The crop is always taken from the full texture: a previous frame's
+	 * source box must not compound into this one. */
+	struct wlr_fbox src = {
+		.x = 0,
+		.y = (double)(y0 - y) * pixel_h / h,
+		.width = pixel_w,
+		.height = (double)(y1 - y0) * pixel_h / h,
+	};
 	wlr_scene_buffer_set_source_box(buffer, &src);
 	wlr_scene_buffer_set_dest_size(buffer, w, y1 - y0);
 	wlr_scene_node_set_position(&buffer->node, x, y0 - node->clip_top);
@@ -1330,8 +1331,6 @@ static void titlebar_button_sync(MangoBarDecoration *node, int which) {
 		node->titlebar_cached_pressed[which] = pressed;
 	}
 
-	/* The crop is relative to the whole texture, so drop the previous one. */
-	wlr_scene_buffer_set_source_box(buffer, NULL);
 	titlebar_clip_buffer(node, buffer, x, y, size, size, pixel, pixel);
 	wlr_scene_node_place_above(&buffer->node, &node->scene_buffer->node);
 }
