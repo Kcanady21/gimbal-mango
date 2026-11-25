@@ -1182,6 +1182,47 @@ static void trad_apply_snap(Monitor *m, uint32_t tag, TradSnap *snap) {
 	}
 }
 
+/* A window that floated because of this auto-snap and did not take a zone or
+ * maximize is one of the leftovers. Raise them above the windows that snapped
+ * or maximized in the same pass, keeping their relative stacking: the float
+ * nearest the top of the focus stack is raised last and ends up on top.
+ * Windows that were already floating are not part of the snapshot and keep
+ * their current stacking. */
+static void trad_raise_leftovers(TradSnap *snap) {
+	TradUnit **floats = NULL;
+	int32_t n = 0, i, j;
+
+	if (!snap || !snap->units || snap->count <= 0)
+		return;
+
+	floats = calloc((size_t)snap->count, sizeof(*floats));
+	if (!floats)
+		return;
+
+	for (i = 0; i < snap->count; i++) {
+		Client *c = snap->units[i].c;
+		if (!c || !c->isfloating || c->ismaximizescreen ||
+			c->isfullscreen || c->trad_zone != TRAD_NONE)
+			continue;
+		floats[n++] = &snap->units[i];
+	}
+
+	/* Bottom of the focus stack first (higher rank is further down). */
+	for (i = 0; i < n; i++) {
+		for (j = i + 1; j < n; j++) {
+			if (floats[j]->rank > floats[i]->rank) {
+				TradUnit *t = floats[i];
+				floats[i] = floats[j];
+				floats[j] = t;
+			}
+		}
+	}
+
+	for (i = 0; i < n; i++)
+		wlr_scene_node_raise_to_top(&floats[i]->c->scene->node);
+	free(floats);
+}
+
 /* ------------------------------------------------------------------ */
 /* Sync on layout changes                                              */
 /* ------------------------------------------------------------------ */
@@ -1275,13 +1316,19 @@ void traditional_sync_view(Monitor *m) {
 	/* Remember this tag's layout for the next sync. -1 stays -1 until the
 	 * tag's first sync, so a first view never auto-snaps. */
 	m->pertag->trad_last_layout[tag] = layout;
-	free(snap.units);
 
 	/* Pushed-out windows return once their zone frees again. Guarded so the
 	 * arrange this can trigger does not re-enter the whole pass. */
 	syncing++;
 	traditional_restore_pushed(m);
 	syncing--;
+
+	/* After the rest of the pass has settled (a restore can focus and lift
+	 * its window), put this pass's leftover floats back above the snapped
+	 * and maximized ones. */
+	if (entered)
+		trad_raise_leftovers(&snap);
+	free(snap.units);
 }
 
 /* ------------------------------------------------------------------ */
