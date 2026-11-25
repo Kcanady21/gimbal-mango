@@ -1448,6 +1448,9 @@ void handle_output_frame(struct wl_listener *listener, void *data) {
 	resize_ignore_skip_frame = m->resize_ignore_skip_frame;
 	m->resize_ignore_skip_frame = false;
 
+	/* Title-bar slides advance with the output, like the other animations. */
+	need_more_frames = group_bar_slide_frames(m) || need_more_frames;
+
 	// Draws layers and fade-out effects.
 	for (i = 0; i < LENGTH(m->layers); i++) {
 		layer_list = &m->layers[i];

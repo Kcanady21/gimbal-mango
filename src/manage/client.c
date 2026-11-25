@@ -5320,47 +5320,34 @@ static void group_bar_slide_step(Client *c, uint32_t now, int32_t duration) {
 	}
 }
 
-static void group_bar_slide_tick(void) {
+/* Advance every bar sliding on `m` from the output's own frame clock. Ticking
+ * from the frame handler (not a wall-clock timer) means each refresh shows
+ * exactly one new inset, at the rate this monitor repaints. Returns true while
+ * a slide still needs another frame. */
+bool group_bar_slide_frames(Monitor *m) {
 	uint32_t now = get_now_in_ms();
 	int32_t duration = config.group_bar_slide_ms;
+	bool active = false;
 	Client *c;
 
 	/* Once per group, through its shown member, then every link in the
 	 * chain: a parked member's slide must keep up with the shown one even
 	 * though it is not in server.clients. */
 	wl_list_for_each(c, &server.clients, link) {
-		if (group_bar_owner(c) != c) {
+		if (!m || c->mon != m || group_bar_owner(c) != c) {
 			continue;
 		}
 		for (Client *it = client_group_head(c); it; it = it->group_next) {
+			if (!it->group_bar_slide_started) {
+				continue;
+			}
 			group_bar_slide_step(it, now, duration);
-		}
-	}
-}
-
-static bool group_bar_sliding(void) {
-	Client *c;
-
-	wl_list_for_each(c, &server.clients, link) {
-		if (group_bar_owner(c) != c) {
-			continue;
-		}
-		for (Client *it = client_group_head(c); it; it = it->group_next) {
 			if (it->group_bar_slide_started) {
-				return true;
+				active = true;
 			}
 		}
 	}
-	return false;
-}
-
-static int group_bar_slide_cb(void *data) {
-	group_bar_slide_tick();
-
-	/* About one frame at a time, and only while a slide is running. */
-	group_bar_arm(&server.group_bar_slide_timer, group_bar_slide_cb,
-				  group_bar_sliding() ? get_now_in_ms() + 16 : 0);
-	return 0;
+	return active;
 }
 
 /* Is the pointer in this group's reveal zone: the top border, the bar while
@@ -5526,17 +5513,14 @@ void client_group_bar_set_shown(Client *c, bool shown, bool animate) {
 		}
 	}
 
-	group_bar_slide_tick();
+	group_bar_slide_frames(owner->mon);
 
 	for (Client *it = client_group_head(c); it; it = it->group_next) {
 		it->need_output_flush = true;
 	}
-	if (group_bar_sliding()) {
-		group_bar_arm(&server.group_bar_slide_timer, group_bar_slide_cb,
-					  now + 1);
-	} else {
-		request_fresh_all_monitors();
-	}
+	/* The next output frame advances the slide; it schedules the one after
+	 * that for as long as the slide runs. */
+	request_fresh_all_monitors();
 }
 
 /* Pointer motion, with what is under the pointer: the window `hit` and, when
