@@ -550,6 +550,9 @@ bool client_group_swap_focus(Client *c);
 void client_focus_group_member(Client *c);
 void client_check_tab_node_visible(Client *c);
 void client_raise_group(Client *c);
+/* Raises a client's scene and its title bar, and does the same for every
+ * member of its group. */
+void client_raise_group_tree(Client *c);
 bool client_has_open_popup(Client *c);
 void client_reparent_group(Client *c);
 void client_handle_decorate_click(MangoBarDecoration *gb);

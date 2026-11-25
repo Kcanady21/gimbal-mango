@@ -840,9 +840,19 @@ typedef struct TradUnit {
 	int32_t uf;
 } TradUnit;
 
+/* A window that was already floating when the view switched. It keeps its
+ * place on top of the auto-snap's windows; `rank` is its focus-stack order
+ * (lower is nearer the top), so the array can restore their relative order. */
+typedef struct TradPreFloat {
+	Client *c;
+	int32_t rank;
+} TradPreFloat;
+
 typedef struct TradSnap {
 	TradUnit *units;
 	int32_t count;
+	TradPreFloat *prefloats;
+	int32_t prefloat_count;
 } TradSnap;
 
 /* The windows that make up the view being switched: visible, tiled on this
@@ -1016,6 +1026,53 @@ static void trad_snapshot_units(Monitor *m, TradSnap *snap) {
 	snap->count = n;
 }
 
+/* The windows that were already floating before the switch, so the raise
+ * after the auto-snap can put them back on top of the windows this pass
+ * floated or snapped. Their focus-stack order is recorded before the float
+ * pass changes anything. */
+static void trad_snapshot_prefloats(Monitor *m, TradSnap *snap) {
+	Client *c = NULL, *f = NULL;
+	int32_t cap = 0, n = 0, i, rank = 0;
+
+	snap->prefloats = NULL;
+	snap->prefloat_count = 0;
+
+	wl_list_for_each(c, &server.clients, link) {
+		if (!c || c->mon != m || c->iskilling || c->isminimized ||
+			!VISIBLEON(c, m) || !c->isfloating || c->isfullscreen)
+			continue;
+		cap++;
+	}
+	if (!cap)
+		return;
+
+	TradPreFloat *p = calloc((size_t)cap, sizeof(*p));
+	if (!p)
+		return;
+
+	wl_list_for_each(c, &server.clients, link) {
+		if (!c || c->mon != m || c->iskilling || c->isminimized ||
+			!VISIBLEON(c, m) || !c->isfloating || c->isfullscreen)
+			continue;
+		p[n].c = c;
+		p[n].rank = INT32_MAX;
+		n++;
+	}
+
+	wl_list_for_each(f, &server.focus_stack, flink) {
+		for (i = 0; i < n; i++) {
+			if (p[i].c == f) {
+				p[i].rank = rank;
+				break;
+			}
+		}
+		rank++;
+	}
+
+	snap->prefloats = p;
+	snap->prefloat_count = n;
+}
+
 /* Reserve a zone for a unit. A unit whose zone is already taken stays
  * floating; the assignment is visible to the following checks through
  * c->trad_zone. */
@@ -1182,34 +1239,59 @@ static void trad_apply_snap(Monitor *m, uint32_t tag, TradSnap *snap) {
 	}
 }
 
-/* A window that floated because of this auto-snap and did not take a zone or
- * maximize is one of the leftovers. Raise them above the windows that snapped
- * or maximized in the same pass, keeping their relative stacking: the float
- * nearest the top of the focus stack is raised last and ends up on top.
- * Windows that were already floating are not part of the snapshot and keep
- * their current stacking. */
-static void trad_raise_leftovers(TradSnap *snap) {
-	TradUnit **floats = NULL;
-	int32_t n = 0, i, j;
+/* After an auto-snap, the stacking on the view, bottom to top, is:
+ *   1. the windows that snapped or maximized in this pass;
+ *   2. the leftovers (this pass's floats), in their r1 order;
+ *   3. the windows that were already floating before the switch, in the
+ *      order they had among themselves.
+ * Every raise goes through `client_raise_group_tree`, so a window's title bar
+ * (and its group's strip) comes with it. Focus is never changed here. */
+static void trad_raise_stacking(TradSnap *snap) {
+	TradUnit **bottom = NULL, **floats = NULL;
+	TradPreFloat **pref = NULL;
+	int32_t nb = 0, nf = 0, np = 0, i, j;
 
-	if (!snap || !snap->units || snap->count <= 0)
+	if (!snap)
 		return;
 
-	floats = calloc((size_t)snap->count, sizeof(*floats));
-	if (!floats)
-		return;
-
-	for (i = 0; i < snap->count; i++) {
-		Client *c = snap->units[i].c;
-		if (!c || !c->isfloating || c->ismaximizescreen ||
-			c->isfullscreen || c->trad_zone != TRAD_NONE)
-			continue;
-		floats[n++] = &snap->units[i];
+	if (snap->units && snap->count > 0) {
+		bottom = calloc((size_t)snap->count, sizeof(*bottom));
+		floats = calloc((size_t)snap->count, sizeof(*floats));
+		if (bottom && floats) {
+			for (i = 0; i < snap->count; i++) {
+				TradUnit *u = &snap->units[i];
+				Client *c = u->c;
+				if (u->maximize || u->zone != TRAD_NONE) {
+					bottom[nb++] = u;
+				} else if (c && c->isfloating && !c->ismaximizescreen &&
+						   !c->isfullscreen &&
+						   c->trad_zone == TRAD_NONE) {
+					floats[nf++] = u;
+				}
+			}
+		}
 	}
 
-	/* Bottom of the focus stack first (higher rank is further down). */
-	for (i = 0; i < n; i++) {
-		for (j = i + 1; j < n; j++) {
+	if (snap->prefloats && snap->prefloat_count > 0) {
+		pref = calloc((size_t)snap->prefloat_count, sizeof(*pref));
+		if (pref) {
+			for (i = 0; i < snap->prefloat_count; i++)
+				pref[np++] = &snap->prefloats[i];
+		}
+	}
+
+	/* Bottom of the focus stack first: a higher rank is further down. */
+	for (i = 0; i < nb; i++) {
+		for (j = i + 1; j < nb; j++) {
+			if (bottom[j]->rank > bottom[i]->rank) {
+				TradUnit *t = bottom[i];
+				bottom[i] = bottom[j];
+				bottom[j] = t;
+			}
+		}
+	}
+	for (i = 0; i < nf; i++) {
+		for (j = i + 1; j < nf; j++) {
 			if (floats[j]->rank > floats[i]->rank) {
 				TradUnit *t = floats[i];
 				floats[i] = floats[j];
@@ -1217,10 +1299,26 @@ static void trad_raise_leftovers(TradSnap *snap) {
 			}
 		}
 	}
+	for (i = 0; i < np; i++) {
+		for (j = i + 1; j < np; j++) {
+			if (pref[j]->rank > pref[i]->rank) {
+				TradPreFloat *t = pref[i];
+				pref[i] = pref[j];
+				pref[j] = t;
+			}
+		}
+	}
 
-	for (i = 0; i < n; i++)
-		wlr_scene_node_raise_to_top(&floats[i]->c->scene->node);
+	for (i = 0; i < nb; i++)
+		client_raise_group_tree(bottom[i]->c);
+	for (i = 0; i < nf; i++)
+		client_raise_group_tree(floats[i]->c);
+	for (i = 0; i < np; i++)
+		client_raise_group_tree(pref[i]->c);
+
+	free(bottom);
 	free(floats);
+	free(pref);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1242,8 +1340,10 @@ void traditional_sync_view(Monitor *m) {
 	bool entered = layout == TRADITIONAL && last >= 0 && last != TRADITIONAL;
 
 	/* Snapshot the tiled views before the float pass below moves them. */
-	if (entered)
+	if (entered) {
 		trad_snapshot_units(m, &snap);
+		trad_snapshot_prefloats(m, &snap);
+	}
 
 	if (layout == TRADITIONAL) {
 		/* Every ordinary visible window floats; maximized and fullscreen
@@ -1324,11 +1424,12 @@ void traditional_sync_view(Monitor *m) {
 	syncing--;
 
 	/* After the rest of the pass has settled (a restore can focus and lift
-	 * its window), put this pass's leftover floats back above the snapped
-	 * and maximized ones. */
+	 * its window), put this pass's leftover floats above the snapped and
+	 * maximized ones, and windows that were already floating above both. */
 	if (entered)
-		trad_raise_leftovers(&snap);
+		trad_raise_stacking(&snap);
 	free(snap.units);
+	free(snap.prefloats);
 }
 
 /* ------------------------------------------------------------------ */
