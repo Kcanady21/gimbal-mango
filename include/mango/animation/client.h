@@ -26,6 +26,7 @@ void buffer_set_effect(Client *c, BufferData data);
 
 void client_draw_shadow(Client *c, struct ivec2 offsets);
 void client_draw_group_bar(Client *c, struct ivec2 offsets);
+void client_draw_group_bar_fill(Client *c);
 void global_draw_group_bar(Client *c, int32_t x, int32_t y, int32_t width,
 						   int32_t height, int32_t clip_top,
 						   int32_t content_height, int32_t frame_height,
