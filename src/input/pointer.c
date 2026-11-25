@@ -1828,8 +1828,19 @@ void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
 								  &w, &l) >= 0) {
 		c = w;
 		surface = server.seat->pointer_state.focused_surface;
-		sx = server.cursor->x - (l ? l->scene->node.x : w->geom.x);
-		sy = server.cursor->y - (l ? l->scene->node.y : w->geom.y);
+		if (!l && w && client_is_x11(w) && w->scene_surface) {
+			/* X11: measure from where the surface really is. c->geom is
+			 * the frame (border, title bar) and is never updated for an
+			 * override-redirect window after it maps; Zoom drags its share
+			 * toolbar by itself, and stale coordinates sent it flying. */
+			int32_t ox, oy;
+			wlr_scene_node_coords(&w->scene_surface->node, &ox, &oy);
+			sx = server.cursor->x - ox;
+			sy = server.cursor->y - oy;
+		} else {
+			sx = server.cursor->x - (l ? l->scene->node.x : w->geom.x);
+			sy = server.cursor->y - (l ? l->scene->node.y : w->geom.y);
+		}
 	}
 
 	/* Update drag icon's position */
