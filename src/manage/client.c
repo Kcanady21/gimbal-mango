@@ -2112,7 +2112,8 @@ bool client_init_unmanaged(Client *c) {
 		/* After applying the scale, recompute c->geom (logical size). */
 		client_get_geometry(c, &c->geom);
 		struct wlr_box geo = c->geom;
-		fix_xwayland_coordinate(&geo);
+		/* An override-redirect window places itself; re-centring it here
+		 * would move a toolbar or menu away from where it asked to be. */
 		struct wlr_box xgeo = geo;
 		xwayland_logical_to_x11(&xgeo, c->xwayland_scale);
 		wlr_scene_node_set_position(&c->scene->node, geo.x, geo.y);
@@ -2946,6 +2947,8 @@ void handle_client_destroy(struct wl_listener *listener, void *data) {
 		wl_list_remove(&c->activate.link);
 		wl_list_remove(&c->associate.link);
 		wl_list_remove(&c->configure.link);
+		wl_list_remove(&c->x11_move.link);
+		wl_list_remove(&c->x11_resize.link);
 		wl_list_remove(&c->dissociate.link);
 		wl_list_remove(&c->set_hints.link);
 		wl_list_remove(&c->set_decorations.link);
@@ -5998,6 +6001,26 @@ void fix_xwayland_coordinate(struct wlr_box *geom) {
 			  (server.selected_monitor->m.height - geom->height) / 2;
 }
 
+/* Keep a self-positioning window's top-left corner somewhere on the output
+ * layout. Unlike fix_xwayland_coordinate() this never re-centres: a window
+ * that is already visible stays exactly where the client put it. */
+static void clamp_xwayland_coordinate(struct wlr_box *geom) {
+	const struct wlr_box *layout = &server.scene_geometry;
+
+	if (layout->width <= 0 || layout->height <= 0)
+		return;
+
+	if (geom->x < layout->x)
+		geom->x = layout->x;
+	else if (geom->x >= layout->x + layout->width)
+		geom->x = layout->x + layout->width - 1;
+
+	if (geom->y < layout->y)
+		geom->y = layout->y;
+	else if (geom->y >= layout->y + layout->height)
+		geom->y = layout->y + layout->height - 1;
+}
+
 void handle_xwayland_surface_request_activate(struct wl_listener *listener,
 											  void *data) {
 	Client *c = wl_container_of(listener, c, activate);
@@ -6074,6 +6097,45 @@ void handle_xwayland_surface_request_activate(struct wl_listener *listener,
 	printstatus(IPC_WATCH_ARRANGGE);
 }
 
+/* X11 clients start an interactive move/resize with _NET_WM_MOVERESIZE.
+ * Unlike xdg-shell there is no serial to validate, so only honour the request
+ * while a pointer button is actually held: a stale message must not start a
+ * grab with no button down. */
+static bool xwayland_pointer_button_held(void) {
+	return server.seat && server.seat->pointer_state.button_count > 0;
+}
+
+static bool xwayland_move_resize_allowed(Client *c) {
+	return c && !c->iskilling && c->mon && !c->mon->isoverview &&
+		   !client_is_parked(c) && !client_is_unmanaged(c) &&
+		   !c->isfullscreen;
+}
+
+void handle_xwayland_request_move(struct wl_listener *listener, void *data) {
+	(void)data;
+	Client *c = wl_container_of(listener, c, x11_move);
+
+	if (!xwayland_move_resize_allowed(c) || !xwayland_pointer_button_held())
+		return;
+
+	client_focus(c, 1);
+	pointer_begin_move_resize(c, CurMove, server.cursor->x, server.cursor->y,
+							  0);
+}
+
+void handle_xwayland_request_resize(struct wl_listener *listener, void *data) {
+	struct wlr_xwayland_resize_event *event = data;
+	Client *c = wl_container_of(listener, c, x11_resize);
+
+	if (!event || !xwayland_move_resize_allowed(c) ||
+		!xwayland_pointer_button_held())
+		return;
+
+	client_focus(c, 1);
+	pointer_begin_move_resize(c, CurResize, server.cursor->x, server.cursor->y,
+							  event->edges);
+}
+
 void handle_xwayland_surface_request_configure(struct wl_listener *listener,
 											   void *data) {
 	Client *c = wl_container_of(listener, c, configure);
@@ -6088,7 +6150,11 @@ void handle_xwayland_surface_request_configure(struct wl_listener *listener,
 	/* event is in X11 physical sizes; convert back to Wayland logical
 	 * coordinates. */
 	xwayland_x11_to_logical(&new_geo, c->xwayland_scale);
-	fix_xwayland_coordinate(&new_geo);
+	/* An override-redirect window positions itself; never move it. A managed
+	 * floating window is clamped to the outputs when its frame is built
+	 * below. */
+	if (!client_is_unmanaged(c) && !c->isfloating)
+		fix_xwayland_coordinate(&new_geo);
 
 	if (!client_surface(c) || !client_surface(c)->mapped) {
 		struct wlr_box xgeo = new_geo;
@@ -6121,13 +6187,16 @@ void handle_xwayland_surface_request_configure(struct wl_listener *listener,
 	c->xwl_req_valid = false;
 
 	if (c->isfloating && c != server.grab_client) {
+		/* The client's request is its surface box; the frame around it also
+		 * holds the title bar while one is shown. Use the inset the surface
+		 * was last configured with, so a bar sliding in or out does not move
+		 * the frame. */
+		int32_t inset = client_group_bar_size_inset(c);
 		new_geo.x = new_geo.x - c->bw;
-		new_geo.y = new_geo.y - c->bw;
+		new_geo.y = new_geo.y - c->bw - inset;
 		new_geo.width = new_geo.width + c->bw * 2;
-		/* The client's request is its surface box; the frame around it
-		 * also holds the title bar while one is shown. */
-		new_geo.height = new_geo.height + c->bw * 2 + client_group_bar_inset(c);
-		fix_xwayland_coordinate(&new_geo);
+		new_geo.height = new_geo.height + c->bw * 2 + inset;
+		clamp_xwayland_coordinate(&new_geo);
 
 		resize(c,
 			   (struct wlr_box){.x = new_geo.x,
@@ -6165,6 +6234,10 @@ void handle_new_xwayland_surface(struct wl_listener *listener, void *data) {
 		   handle_xwayland_surface_request_activate);
 	LISTEN(&xsurface->events.request_configure, &c->configure,
 		   handle_xwayland_surface_request_configure);
+	LISTEN(&xsurface->events.request_move, &c->x11_move,
+		   handle_xwayland_request_move);
+	LISTEN(&xsurface->events.request_resize, &c->x11_resize,
+		   handle_xwayland_request_resize);
 	LISTEN(&xsurface->events.request_fullscreen, &c->fullscreen,
 		   handle_client_request_fullscreen);
 	LISTEN(&xsurface->events.set_hints, &c->set_hints,

@@ -118,6 +118,8 @@ struct Client {
 	struct wl_listener associate;
 	struct wl_listener dissociate;
 	struct wl_listener configure;
+	struct wl_listener x11_move;
+	struct wl_listener x11_resize;
 	struct wl_listener set_hints;
 	struct wl_listener set_geometry;
 	struct wl_listener set_decorations;
