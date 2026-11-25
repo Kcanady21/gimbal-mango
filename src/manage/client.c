@@ -5159,7 +5159,7 @@ bool client_has_open_popup(Client *c) {
 	return !wl_list_empty(&c->surface.xdg->popups);
 }
 
-static void client_raise_group_tree(Client *c) {
+void client_raise_group_tree(Client *c) {
 	Client *cur = client_group_head(c);
 	while (cur) {
 		wlr_scene_node_raise_to_top(&cur->scene->node);
