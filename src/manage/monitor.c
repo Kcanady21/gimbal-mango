@@ -1052,6 +1052,7 @@ void monitor_close(Monitor *m) {
 						c->foreign_toplevel, c->mon->wlr_output);
 					wlr_foreign_toplevel_handle_v1_destroy(c->foreign_toplevel);
 					c->foreign_toplevel = NULL;
+					c->foreign_toplevel_output = NULL;
 				}
 
 				client_set_group_mon(c, NULL);

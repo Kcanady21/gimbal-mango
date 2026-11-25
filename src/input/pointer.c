@@ -2471,6 +2471,10 @@ bool pointer_process_button_press(struct wlr_pointer_button_event *event) {
 		}
 
 		if (pressed_bar) {
+			/* A button press never started a drag; do not leave a stale
+			 * pending drag behind that would keep the strip held. */
+			server.group_bar_drag_pending = false;
+			server.group_bar_drag_client = NULL;
 			double lx = server.cursor->x - pressed_bar->scene->node.x;
 			double ly = server.cursor->y - pressed_bar->scene->node.y;
 			bool over = mango_bar_decoration_button_at(pressed_bar, lx, ly) ==

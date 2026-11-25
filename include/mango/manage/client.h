@@ -136,6 +136,9 @@ struct Client {
 	int32_t xdg_geo_x, xdg_geo_y;
 	uint32_t configure_serial;
 	struct wlr_foreign_toplevel_handle_v1 *foreign_toplevel;
+	/* Output the foreign-toplevel handle is advertised on. A parked group
+	 * member has no c->mon, so the group tracks this itself. */
+	struct wlr_output *foreign_toplevel_output;
 	int32_t isfloating, stayfocused, isurgent, isfullscreen, isfakefullscreen,
 		need_float_size_reduce, isminimized, isoverlay, no_size_hint,
 		ignore_maximize, ignore_minimize, idleinhibit_when_focus,
