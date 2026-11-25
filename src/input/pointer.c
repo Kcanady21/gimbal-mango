@@ -582,10 +582,6 @@ void handle_request_set_cursor_shape(struct wl_listener *listener, void *data) {
 	struct wlr_cursor_shape_manager_v1_request_set_shape_event *event = data;
 	if (server.cursor_mode != CurNormal && server.cursor_mode != CurPressed)
 		return;
-	/* While the resize strip owns the cursor keep showing it: the client
-	 * gets the cursor back, and re-sends it, once the strip is left. */
-	if (server.hover_resize_edge)
-		return;
 	/* This can be sent by any client, so we check to make sure this one is
 	 * actually has pointer focus first. If so, we can tell the cursor to
 	 * use the provided cursor shape. */
@@ -597,7 +593,10 @@ void handle_request_set_cursor_shape(struct wl_listener *listener, void *data) {
 
 		last_cursor.shape = event->shape;
 		last_cursor.surface = NULL;
-		if (!server.cursor_hidden)
+		last_cursor.valid = true;
+		/* While the resize strip owns the cursor keep showing it; the
+		 * remembered shape is put back when the strip is left. */
+		if (!server.cursor_hidden && !server.hover_resize_edge)
 			wlr_cursor_set_xcursor(server.cursor, server.cursor_manager,
 								   wlr_cursor_shape_v1_name(event->shape));
 	}
@@ -1031,6 +1030,20 @@ static uint32_t client_resize_edge_at(Client *c, struct wlr_surface *surface,
 	return edge;
 }
 
+/* Show the cursor the pointer-focused client last set. */
+static void pointer_restore_client_cursor(void) {
+	if (!last_cursor.valid)
+		wlr_cursor_set_xcursor(server.cursor, server.cursor_manager, "default");
+	else if (last_cursor.shape)
+		wlr_cursor_set_xcursor(server.cursor, server.cursor_manager,
+							   wlr_cursor_shape_v1_name(last_cursor.shape));
+	else if (last_cursor.surface)
+		wlr_cursor_set_surface(server.cursor, last_cursor.surface,
+							   last_cursor.hotspot_x, last_cursor.hotspot_y);
+	else if (last_cursor.valid)
+		wlr_cursor_unset_image(server.cursor); /* the client hid it */
+}
+
 static const char *resize_cursor_name(uint32_t edge, bool floating) {
 	if (floating)
 		return wlr_xcursor_get_resize_name((enum wlr_edges)edge);
@@ -1070,10 +1083,18 @@ static void pointer_update_resize_cursor(Client *c,
 		wlr_cursor_set_xcursor(server.cursor, server.cursor_manager,
 							   resize_cursor_name(edge, floating));
 	} else if (changed && previous && !server.seat->drag) {
-		/* Leaving the strip hands the cursor back to the client: drop the
-		 * pointer focus so pointer_focus() re-enters and the client sends
-		 * its own cursor again. No remembered client cursor is replayed. */
-		mango_seat_pointer_clear_focus(server.seat);
+		/* Leaving the strip hands the cursor back to the client. When the
+		 * pointer stays on the surface that already has pointer focus, put
+		 * back the cursor that client last set. Do not clear and re-enter
+		 * the pointer focus for this: X11 clients see that as the pointer
+		 * leaving their window, and Zoom closes its pop-outs on it. Moving
+		 * onto another surface (or none) is handled by pointer_focus(). */
+		if (surface && surface == server.seat->pointer_state.focused_surface) {
+			if (last_cursor.valid)
+				pointer_restore_client_cursor();
+			else
+				mango_seat_pointer_clear_focus(server.seat);
+		}
 	}
 }
 
@@ -2045,6 +2066,8 @@ void pointer_focus(Client *c, struct wlr_surface *surface, double sx, double sy,
 		mango_seat_pointer_notify_enter(server.seat, surface, sx, sy);
 
 		if (surface != old_focus) {
+			/* A new surface sets its own cursor after the enter. */
+			last_cursor.valid = false;
 			struct wlr_pointer_constraint_v1 *constraint;
 			wl_list_for_each(constraint,
 							 &server.pointer_constraints->constraints, link) {
@@ -2080,10 +2103,6 @@ void handle_request_set_cursor(struct wl_listener *listener, void *data) {
 	 */
 	if (server.cursor_mode != CurNormal && server.cursor_mode != CurPressed)
 		return;
-	/* While the resize strip owns the cursor keep showing it: the client
-	 * gets the cursor back, and re-sends it, once the strip is left. */
-	if (server.hover_resize_edge)
-		return;
 	/* This can be sent by any client, so we check to make sure this one is
 	 * actually has pointer focus first. If so, we can tell the cursor to
 	 * use the provided surface as the cursor image. It will set the
@@ -2104,8 +2123,11 @@ void handle_request_set_cursor(struct wl_listener *listener, void *data) {
 		if (event->surface)
 			wl_signal_add(&event->surface->events.destroy,
 						  &server.last_cursor_surface_destroy_listener);
+		last_cursor.valid = true;
 
-		if (!server.cursor_hidden)
+		/* While the resize strip owns the cursor keep showing it; the
+		 * remembered image is put back when the strip is left. */
+		if (!server.cursor_hidden && !server.hover_resize_edge)
 			wlr_cursor_set_surface(server.cursor, event->surface,
 								   event->hotspot_x, event->hotspot_y);
 	}
@@ -2130,12 +2152,7 @@ void pointer_cursor_activity(void) {
 
 	server.cursor_hidden = false;
 
-	if (last_cursor.shape)
-		wlr_cursor_set_xcursor(server.cursor, server.cursor_manager,
-							   wlr_cursor_shape_v1_name(last_cursor.shape));
-	else if (last_cursor.surface)
-		wlr_cursor_set_surface(server.cursor, last_cursor.surface,
-							   last_cursor.hotspot_x, last_cursor.hotspot_y);
+	pointer_restore_client_cursor();
 }
 
 int32_t pointer_hide_cursor(void *data) {
