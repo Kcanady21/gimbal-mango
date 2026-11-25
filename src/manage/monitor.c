@@ -244,6 +244,9 @@ void monitor_copy_tag_layout(Monitor *target, const Monitor *source,
 		src->scroller_ignore_proportion_single[tag];
 	dst->ltidxs[tag] = src->ltidxs[tag];
 	tag_ratio_state_copy(target, tag, source, tag);
+	/* Copying a layout is not a user layout switch: remember it as the
+	 * tag's last synced layout so it cannot trigger an auto-snap. */
+	dst->trad_last_layout[tag] = dst->ltidxs[tag]->id;
 
 	/* Layout trees, scroller nodes, and tab chains are monitor-owned and
 	 * rebuilt on the target after the clients have moved. */
@@ -870,6 +873,7 @@ void handle_new_output(struct wl_listener *listener, void *data) {
 		m->pertag->trad_col[i] = 0.5f;
 		m->pertag->trad_left_row[i] = 0.5f;
 		m->pertag->trad_right_row[i] = 0.5f;
+		m->pertag->trad_last_layout[i] = -1;
 	}
 
 	// Applies the tag rule.
