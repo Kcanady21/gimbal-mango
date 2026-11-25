@@ -5042,6 +5042,11 @@ void client_remove_group_bar(Client *c) {
 	if (server.group_bar_drag_client == c) {
 		server.group_bar_drag_client = NULL;
 		server.group_bar_drag_pending = false;
+		server.group_bar_drag_whole_group = false;
+	}
+	if (server.group_bar_menu_client == c) {
+		server.group_bar_menu_client = NULL;
+		server.group_bar_menu_pending = false;
 	}
 
 	mango_bar_decoration_destroy(c->group_bar);
