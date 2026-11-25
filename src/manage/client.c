@@ -2242,6 +2242,9 @@ void init_client_properties(Client *c) {
 	c->group_drop_area = NULL;
 	c->group_drop_label = NULL;
 	c->group_bar = NULL;
+	/* Freed with the old scene tree on unmap; recreated below, after
+	 * client_add_group_bar() has already looked at it. */
+	c->group_bar_fill = NULL;
 	c->tab_bar = NULL;
 	c->dim_node = NULL;
 	c->overview_scene_surface = NULL;
