@@ -720,6 +720,66 @@ void client_draw_blur(Client *c, struct ivec2 clip_box) {
 	}
 }
 
+/* The client's own content height, in logical pixels: what it has actually
+ * committed, not the size we configured. A hide slide grows the surface with
+ * one configure; until that lands this is still the shorter size, and the
+ * strip below it must show the frame's tint instead of a stretched copy. */
+static int32_t group_bar_surface_height(Client *c) {
+#ifdef XWAYLAND
+	if (client_is_x11(c)) {
+		if (!c->xwl_root_buffer || !c->xwl_root_buffer->buffer) {
+			return 0;
+		}
+		float scale = c->xwayland_scale > 0.f ? c->xwayland_scale : 1.f;
+		return (int32_t)roundf((float)c->xwl_root_buffer->buffer->height /
+							   scale);
+	}
+#endif
+	if (c->surface.xdg && c->surface.xdg->toplevel) {
+		return c->surface.xdg->toplevel->current.height;
+	}
+	return 0;
+}
+
+/* Fill the rows a hide slide has uncovered at the bottom of the frame with the
+ * same tint as the bar, so they are frame background and not a stretched app. */
+void client_draw_group_bar_fill(Client *c) {
+	if (!c || !c->group_bar_fill) {
+		return;
+	}
+
+	int32_t inset = client_group_bar_inset(c);
+	int32_t app_h = group_bar_surface_height(c);
+	int32_t inner_h = c->animation.current.height - 2 * (int32_t)c->bw;
+	int32_t uncovered = inner_h - inset - app_h;
+
+	if (!c->group_bar || inset <= 0 || inner_h <= 0 || app_h <= 0 ||
+		uncovered <= 0 || c->isfullscreen ||
+		(c->mon && c->mon->isoverview)) {
+		if (c->group_bar_fill->node.enabled) {
+			wlr_scene_node_set_enabled(&c->group_bar_fill->node, false);
+		}
+		return;
+	}
+
+	int32_t width = c->animation.current.width - 2 * (int32_t)c->bw;
+	if (width <= 0) {
+		wlr_scene_node_set_enabled(&c->group_bar_fill->node, false);
+		return;
+	}
+
+	/* The strip ends at the frame's interior bottom, so it takes the bottom
+	 * corners and leaves the top ones square. */
+	struct fx_corner_radii corners = set_client_corner_location(c);
+	wlr_scene_rect_set_corner_radii(
+		c->group_bar_fill,
+		corner_radii_new(0, 0, corners.bottom_left, corners.bottom_right));
+	wlr_scene_node_set_position(&c->group_bar_fill->node, (int32_t)c->bw,
+								(int32_t)c->bw + inner_h - uncovered);
+	wlr_scene_rect_set_size(c->group_bar_fill, width, uncovered);
+	wlr_scene_node_set_enabled(&c->group_bar_fill->node, true);
+}
+
 /* Draw one member's segment of the title bar at (x, y) in the layer. */
 void global_draw_group_bar(Client *c, int32_t x, int32_t y, int32_t width,
 									   int32_t height, int32_t clip_top,
@@ -1160,24 +1220,9 @@ static bool client_clip_surface_to_monitor(Client *c, struct wlr_box *clip) {
 	return wlr_box_intersection(clip, clip, &monitor_clip);
 }
 
-/* While a title-bar slide or toggle settles, the surface box changed
- * without c->geom moving. Scale the client's buffers up to fill the new
- * box until it adopts the size. Never down: a taller buffer is clipped
- * by the surface clip instead, so nothing is squeezed. */
-static void client_group_bar_settle_scale(Client *c,
-									  const struct wlr_box *clip,
-									  BufferData *data) {
-	if (!c->group_bar_settling || client_is_x11(c)) {
-		return;
-	}
-
-	struct wlr_box geometry;
-	client_get_geometry(c, &geometry);
-	if (geometry.width > 0 && geometry.height > 0) {
-		data->width_scale = (float)clip->width / geometry.width;
-		data->height_scale = (float)clip->height / geometry.height;
-	}
-}
+/* While a title-bar slide or toggle settles, the surface box changed without
+ * c->geom moving. Nothing scales the client to that box: the surface is moved
+ * with the bar and clipped at the frame until it adopts the configured size. */
 
 void client_set_clip(Client *c, float factor) {
 	if (c->iskilling || !client_surface(c)->mapped)
@@ -1250,6 +1295,7 @@ void client_set_clip(Client *c, float factor) {
 		client_draw_blur(c, surface_clip_offset);
 		client_draw_shield(c, surface_clip_offset);
 		client_draw_dim(c, surface_clip_offset);
+		client_draw_group_bar_fill(c);
 
 		should_render_client_surface =
 			clip_box.width > 0 && clip_box.height > 0;
@@ -1276,9 +1322,14 @@ void client_set_clip(Client *c, float factor) {
 			client_set_surface_clip(c, &surface_clip);
 		}
 
+		/*
+		 * should_scale is false: the slide only clips. The one clip is the
+		 * subsurface-tree clip client_set_surface_clip() set just above,
+		 * which survives client commits; entering the per-buffer scaling
+		 * path here would be overwritten by the next commit mid-slide.
+		 */
 		BufferData settled = {1.0f, 1.0f, clip_box.width, clip_box.height,
-							  current_corner_location, true};
-		client_group_bar_settle_scale(c, &clip_box, &settled);
+							  current_corner_location, false};
 		buffer_set_effect(c, settled);
 		return;
 	}
@@ -1309,6 +1360,7 @@ void client_set_clip(Client *c, float factor) {
 	client_draw_shield(c, surface_clip_offset);
 	client_draw_dim(c, surface_clip_offset);
 	client_draw_blur(c, surface_clip_offset);
+	client_draw_group_bar_fill(c);
 	/*
 	 * During animation, sync the X11 root surface dest_size / clipping
 	 * (source_box + dest_size).
@@ -1357,8 +1409,7 @@ void client_set_clip(Client *c, float factor) {
 	buffer_data.height = clip_box.height;
 	buffer_data.corner_location = current_corner_location;
 
-	if (factor == 1.0 && !c->overview_scene_surface &&
-		!c->group_bar_settling) {
+	if (factor == 1.0 && !c->overview_scene_surface) {
 		buffer_data.width_scale = 1.0;
 		buffer_data.height_scale = 1.0;
 		buffer_data.should_scale = false;
@@ -1875,7 +1926,7 @@ void resize(Client *c, struct wlr_box geo, ResizeOpts opts) {
 		c->configure_serial = client_set_size(
 			c, c->geom.width - 2 * c->bw,
 			MANGO_MAX(1, c->geom.height - 2 * c->bw -
-							 client_group_bar_inset(c)),
+							 client_group_bar_size_inset(c)),
 			opts.force_configure);
 
 	if (c->configure_serial != 0)
@@ -1902,6 +1953,7 @@ void resize(Client *c, struct wlr_box geo, ResizeOpts opts) {
 		client_draw_shield(c, surface_clip_offset);
 		client_draw_dim(c, surface_clip_offset);
 		client_draw_blur(c, surface_clip_offset);
+		client_draw_group_bar_fill(c);
 
 		if (client_is_x11(c))
 			client_update_xwayland_clip(c, &clip);

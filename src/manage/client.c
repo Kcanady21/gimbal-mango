@@ -546,6 +546,42 @@ void client_update_xwayland_clip(Client *c, struct wlr_box *clip) {
 	}
 
 	if (!device_aligned) {
+		/*
+		 * A hide slide configured the window taller, but the app may still
+		 * be showing its shorter buffer. Draw that buffer at its own size
+		 * and leave the uncovered rows to the frame tint; scaling it up is
+		 * exactly the stretch a slide must not have.
+		 */
+		bool bar_small =
+			c->group_bar_awaiting_size &&
+			(float)buf->height < (float)inner_h * scale - 1.f;
+		if (bar_small) {
+			src = (struct wlr_fbox){
+				.x = (float)clip->x * scale,
+				.y = (float)clip->y * scale,
+				.width = (float)buf->width - (float)clip->x * scale,
+				.height = (float)buf->height - (float)clip->y * scale,
+			};
+			if (src.x < 0.f)
+				src.x = 0.f;
+			if (src.y < 0.f)
+				src.y = 0.f;
+			if (src.width < 0.f)
+				src.width = 0.f;
+			if (src.height < 0.f)
+				src.height = 0.f;
+			wlr_scene_buffer_set_source_box(c->xwl_root_buffer, &src);
+			wlr_scene_buffer_set_filter_mode(c->xwl_root_buffer,
+											 WLR_SCALE_FILTER_NEAREST);
+			wlr_scene_buffer_set_dest_size(
+				c->xwl_root_buffer,
+				(int32_t)roundf((float)buf->width / scale),
+				(int32_t)roundf((float)buf->height / scale));
+			wlr_scene_node_set_position(&c->xwl_root_buffer->node, clip->x,
+										clip->y);
+			return;
+		}
+
 		src = (struct wlr_fbox){
 			.x = (float)clip->x * scale,
 			.y = (float)clip->y * scale,
@@ -2470,6 +2506,15 @@ void handle_client_map(struct wl_listener *listener, void *data) {
 	c->blur = wlr_scene_blur_create(c->scene, 0, 0);
 	wlr_scene_node_lower_to_bottom(&c->blur->node);
 
+	/* The tint behind a strip a hide slide has uncovered. Above the window
+	 * blur, below the border and the surface. */
+	c->group_bar_fill = wlr_scene_rect_create(
+		c->scene, 0, 0,
+		(float[4]){config.rootcolor[0], config.rootcolor[1],
+				   config.rootcolor[2], config.group_bar_opacity});
+	wlr_scene_node_set_enabled(&c->group_bar_fill->node, false);
+	wlr_scene_node_place_above(&c->group_bar_fill->node, &c->blur->node);
+
 	wlr_scene_node_lower_to_bottom(&c->shadow->node);
 	wlr_scene_node_set_enabled(&c->shadow->node, true);
 
@@ -2522,7 +2567,7 @@ static bool client_xdg_size_pending(Client *c) {
 	return state->width != (int32_t)(c->geom.width - 2 * (int32_t)c->bw) ||
 		   state->height !=
 			   (int32_t)(c->geom.height - 2 * (int32_t)c->bw -
-						 client_group_bar_inset(c));
+						 client_group_bar_size_inset(c));
 }
 
 void handle_client_commit(struct wl_listener *listener, void *data) {
@@ -2602,9 +2647,9 @@ void handle_client_commit(struct wl_listener *listener, void *data) {
 	c->dirty = client_xdg_size_pending(c);
 
 	/* The surface box followed the title bar without c->geom moving. Once
-	 * the client has the size, its buffers stop being scaled to fill it. */
-	if (!c->dirty && !c->group_bar_slide_started) {
-		c->group_bar_settling = false;
+	 * the client has the size, its buffers are drawn 1:1 again. */
+	if (!c->dirty) {
+		c->group_bar_awaiting_size = false;
 	}
 }
 
@@ -4314,6 +4359,7 @@ void client_replace(Client *c, Client *w, bool is_group_change_member,
 	client_tag_states_replace(w, c);
 
 	int32_t old_group_bar_inset = c->group_bar_inset;
+	int32_t old_group_bar_size_inset = c->group_bar_size_inset;
 	if (is_group_change_member) {
 		/* The strip belongs to the group: the new shown member continues
 		 * its state (shown/hidden, slide, hide deadline). */
@@ -4326,10 +4372,13 @@ void client_replace(Client *c, Client *w, bool is_group_change_member,
 
 	client_unpark(c, w);
 	if (is_group_change_member && c->mon &&
-		c->group_bar_inset != old_group_bar_inset) {
-		/* The frame was configured for the old inset; the incoming state
-		 * is applied now that the member is in server.clients again. */
+		(c->group_bar_inset != old_group_bar_inset ||
+		 c->group_bar_size_inset != old_group_bar_size_inset)) {
+		/* The incoming member still has its parked surface size; configure
+		 * it once for the group's current inset. */
+		c->group_bar_awaiting_size = false;
 		resize(c, c->geom, (ResizeOpts){.interact = 0});
+		c->group_bar_awaiting_size = c->configure_serial != 0;
 	}
 	mango_bar_decoration_set_focus(c->group_bar,
 								   server.selected_monitor &&
@@ -4873,6 +4922,15 @@ int32_t client_group_bar_inset(Client *c) {
 	return MANGO_MIN(c->group_bar_inset, (int32_t)config.group_bar_height);
 }
 
+/* The inset the client's surface size was last configured for. This is what
+ * configures use; client_group_bar_inset() is what is drawn right now. */
+int32_t client_group_bar_size_inset(Client *c) {
+	if (!c || !c->mon || c->isfullscreen || c->mon->isoverview) {
+		return 0;
+	}
+	return c->group_bar_size_inset;
+}
+
 bool client_wants_group_bar(Client *c) {
 	if (!c)
 		return false;
@@ -4942,6 +5000,9 @@ void client_set_group_bar_config(Client *c) {
 		config.group_bar_opacity,
 	};
 	mango_bar_decoration_set_tint(c->group_bar, tint);
+	if (c->group_bar_fill) {
+		wlr_scene_rect_set_color(c->group_bar_fill, tint);
+	}
 	mango_bar_decoration_set_title_font(
 		c->group_bar,
 		config.group_bar_title_font ? config.group_bar_title_font
@@ -4974,10 +5035,11 @@ void client_remove_group_bar(Client *c) {
 	mango_bar_decoration_destroy(c->group_bar);
 	c->group_bar = NULL;
 	c->group_bar_inset = 0;
+	c->group_bar_size_inset = 0;
+	c->group_bar_awaiting_size = false;
 	c->group_bar_hide_at = 0;
 	c->group_bar_reveal_at = 0;
 	c->group_bar_slide_started = 0;
-	c->group_bar_settling = false;
 }
 
 bool client_group_swap_focus(Client *c) {
@@ -5273,17 +5335,38 @@ static int32_t group_bar_target_inset(Client *c, bool shown) {
 	return (int32_t)config.group_bar_height;
 }
 
-/* The frame stays where it is: a new inset only configures a shorter or taller
- * surface and redraws. It is not an animation of c->geom. Until the client
- * has the new size its buffers are scaled up to fill the surface box. */
-static void group_bar_set_inset(Client *c, int32_t inset) {
+/* The frame stays where it is: the bar is a top inset of it. `group_bar_inset`
+ * is what is drawn now; `group_bar_size_inset` is the size the client was last
+ * configured with. They differ only while a slide is moving the surface, and
+ * the surface is clipped (never stretched) until the size follows. */
+static void group_bar_apply_inset(Client *c, int32_t inset) {
+	if (c->group_bar_inset == inset) {
+		return;
+	}
 	c->group_bar_inset = inset;
-	/* A parked member has no frame of its own to resize. Its state still
-	 * follows the group so the next swap draws the right strip. */
-	c->group_bar_settling = c->mon && !client_is_x11(c);
+	c->need_output_flush = true;
+}
+
+/* Send the one configure for this inset. A parked member has no frame of its
+ * own to resize; its state still follows the group so the next swap draws the
+ * right strip. */
+static void group_bar_configure(Client *c, int32_t inset) {
+	if (c->group_bar_size_inset == inset) {
+		return;
+	}
+
+	c->group_bar_size_inset = inset;
+	c->group_bar_awaiting_size = false;
 	if (c->mon && !c->mon->isoverview) {
 		resize(c, c->geom, (ResizeOpts){.interact = 0});
+		c->group_bar_awaiting_size = c->configure_serial != 0;
 	}
+}
+
+/* A step with no animation: draw the new inset and configure once. */
+static void group_bar_set_inset(Client *c, int32_t inset) {
+	group_bar_apply_inset(c, inset);
+	group_bar_configure(c, inset);
 }
 
 static void group_bar_slide_step(Client *c, uint32_t now, int32_t duration) {
@@ -5295,18 +5378,23 @@ static void group_bar_slide_step(Client *c, uint32_t now, int32_t duration) {
 	int32_t target = c->group_bar_slide_target;
 	int32_t inset = target;
 	uint32_t elapsed = now - c->group_bar_slide_started;
+	bool done = (int32_t)elapsed >= duration;
 
-	if ((int32_t)elapsed < duration) {
+	if (!done) {
 		double eased =
 			find_animation_curve_at((double)elapsed / duration, MOVE);
 		inset = from + (int32_t)((target - from) * eased +
 								 (target > from ? 0.5 : -0.5));
-	} else {
-		c->group_bar_slide_started = 0;
 	}
 
-	if (inset != c->group_bar_inset) {
-		group_bar_set_inset(c, inset);
+	group_bar_apply_inset(c, inset);
+
+	if (done) {
+		c->group_bar_slide_started = 0;
+		/* A shrink was held back so the app kept its old size for the
+		 * whole slide; a grow was configured at the start. Send the one
+		 * remaining configure, if any. */
+		group_bar_configure(c, target);
 	}
 }
 
@@ -5495,6 +5583,13 @@ void client_group_bar_set_shown(Client *c, bool shown, bool animate) {
 		if (slide && it->group_bar_inset != target) {
 			it->group_bar_slide_from = it->group_bar_inset;
 			it->group_bar_slide_started = now;
+			/* Growing the surface (hide) is configured once, now, so the
+			 * app redraws while the old buffer is still clipped. A shrink
+			 * (show) waits until the slide ends and the app keeps its size
+			 * for the whole slide. */
+			if (target < it->group_bar_size_inset) {
+				group_bar_configure(it, target);
+			}
 		} else {
 			it->group_bar_slide_started = 0;
 			if (it->group_bar_inset != target) {
@@ -5502,8 +5597,6 @@ void client_group_bar_set_shown(Client *c, bool shown, bool animate) {
 			}
 		}
 	}
-
-	group_bar_slide_frames(owner->mon);
 
 	for (Client *it = client_group_head(c); it; it = it->group_next) {
 		it->need_output_flush = true;
@@ -5566,6 +5659,7 @@ void client_group_bar_init(Client *c) {
 	c->group_bar_shown = c->group_bar_wanted;
 	c->group_bar_inset =
 		c->group_bar_wanted ? (int32_t)config.group_bar_height : 0;
+	c->group_bar_size_inset = c->group_bar_inset;
 
 	if (c->group_bar_inset > 0) {
 		/* The frame holds the bar, so the app keeps the size it asked for.
@@ -5631,7 +5725,8 @@ static void group_bar_state_inherit(Client *c, Client *src) {
 	c->group_bar_slide_from = src->group_bar_slide_from;
 	c->group_bar_slide_target = src->group_bar_slide_target;
 	c->group_bar_slide_started = src->group_bar_slide_started;
-	c->group_bar_settling = src->group_bar_settling;
+	c->group_bar_size_inset = src->group_bar_size_inset;
+	c->group_bar_awaiting_size = src->group_bar_awaiting_size;
 	c->group_bar_inset = src->group_bar_inset;
 	c->need_output_flush = true;
 }
@@ -5847,7 +5942,7 @@ void client_get_x11_geometry(Client *c, struct wlr_box *xgeo) {
 	} else {
 		/* Others (non-fullscreen, xwayland_ignore_scale off, unmanaged):
 		 * logical geometry -> physical coordinates, X11 renders 1:1. */
-		int32_t inset = client_group_bar_inset(c);
+		int32_t inset = client_group_bar_size_inset(c);
 		xgeo->x = c->geom.x + (int32_t)c->bw;
 		xgeo->y = c->geom.y + (int32_t)c->bw + inset;
 		xgeo->width = c->geom.width - 2 * (int32_t)c->bw;
@@ -6072,6 +6167,7 @@ void handle_xwayland_surface_commit(struct wl_listener *listener, void *data) {
 		(int32_t)c->surface.xwayland->x == xgeo.x &&
 		(int32_t)c->surface.xwayland->y == xgeo.y) {
 		c->configure_serial = 0;
+		c->group_bar_awaiting_size = false;
 	}
 
 	/* After scene processing, force the root surface to display its logical

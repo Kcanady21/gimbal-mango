@@ -74,6 +74,9 @@ struct Client {
 	Monitor *mon;
 	struct wlr_scene_tree *scene;
 	struct wlr_scene_rect *border; /* top, bottom, left, right */
+	/* Tinted frame background behind a surface that a hide slide has not
+	 * grown yet (the strip uncovered at the bottom). */
+	struct wlr_scene_rect *group_bar_fill;
 	struct wlr_scene_rect *droparea;
 	struct wlr_scene_rect *splitindicator[4];
 	struct wlr_scene_shadow *shadow;
@@ -278,14 +281,15 @@ struct Client {
 	bool group_bar_wanted;          /* the decision for this window */
 	bool group_bar_shown;           /* its state once no slide is running */
 	int32_t group_bar_inset;        /* rows of the frame the bar covers now */
+	int32_t group_bar_size_inset;   /* inset of the size last configured */
+	/* A configure for the strip's size has not been adopted yet. Until it
+	 * is, the surface is moved and clipped, never scaled. */
+	bool group_bar_awaiting_size;
 	uint32_t group_bar_hide_at;     /* autohide deadline, 0 = none */
 	uint32_t group_bar_reveal_at;   /* reveal deadline, 0 = none */
 	uint32_t group_bar_slide_started; /* 0 = no slide */
 	int32_t group_bar_slide_from;
 	int32_t group_bar_slide_target;
-	/* The surface box changed while c->geom stood still: until the client
-	 * adopts the size, its buffers are scaled up to fill it. */
-	bool group_bar_settling;
 	bool drag_from_bar;
 
 	/* auto tab chain; state kept fully separate from group */
@@ -525,6 +529,7 @@ void client_sync_layer(Client *c);
 void client_add_group_bar(Client *c);
 bool client_wants_group_bar(Client *c);
 int32_t client_group_bar_inset(Client *c);
+int32_t client_group_bar_size_inset(Client *c);
 bool group_bar_slide_frames(Monitor *m);
 void client_update_group_bar_title(Client *c);
 void client_set_group_bar_config(Client *c);
