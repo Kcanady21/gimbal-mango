@@ -38,6 +38,8 @@ struct LastCursor {
 	struct wlr_surface *surface;
 	int32_t hotspot_x;
 	int32_t hotspot_y;
+	/* The focused client has set a cursor since it gained pointer focus. */
+	bool valid;
 };
 
 void toggle_hotarea(int32_t x_root, int32_t y_root);
