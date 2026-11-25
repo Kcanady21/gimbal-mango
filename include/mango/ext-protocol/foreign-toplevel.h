@@ -13,5 +13,8 @@ void handle_foreign_close_request(struct wl_listener *listener, void *data);
 void handle_foreign_destroy(struct wl_listener *listener, void *data);
 void add_foreign_toplevel(Client *c);
 void reset_foreign_tolevel(Client *c, Monitor *oldmon, Monitor *newmon);
+/* Move a handle to a monitor's output, or leave it with no output. Safe for
+ * a parked member (c->mon == NULL). */
+void client_foreign_toplevel_set_output(Client *c, Monitor *m);
 
 #endif
