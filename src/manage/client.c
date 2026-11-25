@@ -2816,6 +2816,7 @@ void handle_client_unmap(struct wl_listener *listener, void *data) {
 	if (c->foreign_toplevel) {
 		wlr_foreign_toplevel_handle_v1_destroy(c->foreign_toplevel);
 		c->foreign_toplevel = NULL;
+		c->foreign_toplevel_output = NULL;
 	}
 
 	if (c->ext_foreign_toplevel) {
@@ -3559,6 +3560,13 @@ void client_set_monitor(Client *c, Monitor *m, uint32_t newtags, bool focus) {
 	if (m) {
 		/* Make sure window actually overlaps with the monitor */
 		reset_foreign_tolevel(c, oldmon, m);
+		/* Parked group members share the group's dock output. */
+		if (client_is_group_member(c)) {
+			for (Client *it = client_group_head(c); it;
+				 it = it->group_next) {
+				client_foreign_toplevel_set_output(it, m);
+			}
+		}
 		resize(c, c->geom, (ResizeOpts){.interact = 0});
 		client_reset_mon_tags(c, m, newtags);
 		check_match_tag_floating_rule(c, m);
@@ -4248,6 +4256,8 @@ void client_exchange(Client *c1, Client *c2) {
 
 bool client_is_parked(Client *c) { return c && wl_list_empty(&c->link); }
 
+static void group_bar_state_inherit(Client *c, Client *src);
+
 static void client_unlink(Client *c) {
 	if (!c || client_is_parked(c))
 		return;
@@ -4313,11 +4323,24 @@ void client_replace(Client *c, Client *w, bool is_group_change_member,
 	c->drag_was_maximizescreen = w->drag_was_maximizescreen;
 	client_tag_states_replace(w, c);
 
+	int32_t old_group_bar_inset = c->group_bar_inset;
+	if (is_group_change_member) {
+		/* The strip belongs to the group: the new shown member continues
+		 * its state (shown/hidden, slide, hide deadline). */
+		group_bar_state_inherit(c, w);
+	}
+
 	if (is_swallow || !is_group_change_member) {
 		client_group_replace(w, c);
 	}
 
 	client_unpark(c, w);
+	if (is_group_change_member && c->mon &&
+		c->group_bar_inset != old_group_bar_inset) {
+		/* The frame was configured for the old inset; the incoming state
+		 * is applied now that the member is in server.clients again. */
+		resize(c, c->geom, (ResizeOpts){.interact = 0});
+	}
 	mango_bar_decoration_set_focus(c->group_bar,
 								   server.selected_monitor &&
 									   c == server.selected_monitor->sel);
@@ -4345,17 +4368,29 @@ void client_replace(Client *c, Client *w, bool is_group_change_member,
 	client_update_visibility(c);
 
 	if (w->foreign_toplevel) {
-		wlr_foreign_toplevel_handle_v1_output_leave(w->foreign_toplevel,
-													w->mon->wlr_output);
-		wlr_foreign_toplevel_handle_v1_destroy(w->foreign_toplevel);
-		w->foreign_toplevel = NULL;
+		if (is_group_change_member) {
+			/* The member is only parked, not gone: its dock handle stays
+			 * alive with its title, app_id and output, just not activated. */
+			wlr_foreign_toplevel_handle_v1_set_activated(
+				w->foreign_toplevel, false);
+		} else {
+			if (w->foreign_toplevel_output) {
+				wlr_foreign_toplevel_handle_v1_output_leave(
+					w->foreign_toplevel, w->foreign_toplevel_output);
+			} else if (w->mon) {
+				wlr_foreign_toplevel_handle_v1_output_leave(
+					w->foreign_toplevel, w->mon->wlr_output);
+			}
+			wlr_foreign_toplevel_handle_v1_destroy(w->foreign_toplevel);
+			w->foreign_toplevel = NULL;
+			w->foreign_toplevel_output = NULL;
+		}
 	}
 
 	if (!c->foreign_toplevel && c->mon)
 		add_foreign_toplevel(c);
 	else if (c->foreign_toplevel && c->mon) {
-		wlr_foreign_toplevel_handle_v1_output_enter(c->foreign_toplevel,
-													c->mon->wlr_output);
+		client_foreign_toplevel_set_output(c, c->mon);
 	}
 
 	client_pending_fullscreen_state(c, w->isfullscreen);
@@ -4398,6 +4433,9 @@ static void client_reassign_monitor(Client *c, Monitor *m) {
 		old_mon->prevsel = NULL;
 
 	c->mon = m;
+	for (Client *it = client_group_head(c); it; it = it->group_next) {
+		client_foreign_toplevel_set_output(it, m);
+	}
 	if (!VISIBLEON(c, m))
 		client_reset_mon_tags(c, m, 0);
 	tag_ratio_state_seed_client(c);
@@ -5118,8 +5156,13 @@ void client_handle_decorate_click(MangoBarDecoration *bar) {
 void client_set_group_mon(Client *c, Monitor *m) {
 	Client *cur = client_group_head(c);
 	while (cur) {
-		if (!client_is_parked(cur))
+		if (!client_is_parked(cur)) {
 			client_change_mon(cur, m);
+		} else {
+			/* Parked members keep the group's dock handle on the output
+			 * the group is shown on. */
+			client_foreign_toplevel_set_output(cur, m);
+		}
 		cur = cur->group_next;
 	}
 }
@@ -5205,11 +5248,26 @@ static void group_bar_arm(struct wl_event_source **timer,
 	wl_event_source_timer_update(*timer, delay);
 }
 
+/* The shown member represents its group in the autohide loops. The head may
+ * be parked and parked members are not in server.clients, so the head cannot
+ * be the handle these loops look for. */
+static Client *group_bar_owner(Client *c) {
+	if (!c || !client_is_group_member(c)) {
+		return c;
+	}
+
+	Client *shown = client_group_active(c);
+	return shown ? shown : client_group_head(c);
+}
+
 static uint32_t group_bar_nearest(bool reveal) {
 	uint32_t nearest = 0;
 	Client *c;
 
 	wl_list_for_each(c, &server.clients, link) {
+		if (group_bar_owner(c) != c) {
+			continue;
+		}
 		uint32_t at = reveal ? c->group_bar_reveal_at : c->group_bar_hide_at;
 		if (at && (!nearest || (int32_t)(at - nearest) < 0)) {
 			nearest = at;
@@ -5230,38 +5288,52 @@ static int32_t group_bar_target_inset(Client *c, bool shown) {
  * has the new size its buffers are scaled up to fill the surface box. */
 static void group_bar_set_inset(Client *c, int32_t inset) {
 	c->group_bar_inset = inset;
-	c->group_bar_settling = !client_is_x11(c);
+	/* A parked member has no frame of its own to resize. Its state still
+	 * follows the group so the next swap draws the right strip. */
+	c->group_bar_settling = c->mon && !client_is_x11(c);
 	if (c->mon && !c->mon->isoverview) {
 		resize(c, c->geom, (ResizeOpts){.interact = 0});
+	}
+}
+
+static void group_bar_slide_step(Client *c, uint32_t now, int32_t duration) {
+	if (!c->group_bar_slide_started) {
+		return;
+	}
+
+	int32_t from = c->group_bar_slide_from;
+	int32_t target = c->group_bar_slide_target;
+	int32_t inset = target;
+	uint32_t elapsed = now - c->group_bar_slide_started;
+
+	if ((int32_t)elapsed < duration) {
+		double eased =
+			find_animation_curve_at((double)elapsed / duration, MOVE);
+		inset = from + (int32_t)((target - from) * eased +
+								 (target > from ? 0.5 : -0.5));
+	} else {
+		c->group_bar_slide_started = 0;
+	}
+
+	if (inset != c->group_bar_inset) {
+		group_bar_set_inset(c, inset);
 	}
 }
 
 static void group_bar_slide_tick(void) {
 	uint32_t now = get_now_in_ms();
 	int32_t duration = config.group_bar_slide_ms;
-	Client *c, *tmp;
+	Client *c;
 
-	wl_list_for_each_safe(c, tmp, &server.clients, link) {
-		if (!c->group_bar_slide_started) {
+	/* Once per group, through its shown member, then every link in the
+	 * chain: a parked member's slide must keep up with the shown one even
+	 * though it is not in server.clients. */
+	wl_list_for_each(c, &server.clients, link) {
+		if (group_bar_owner(c) != c) {
 			continue;
 		}
-
-		int32_t from = c->group_bar_slide_from;
-		int32_t target = c->group_bar_slide_target;
-		int32_t inset = target;
-		uint32_t elapsed = now - c->group_bar_slide_started;
-
-		if ((int32_t)elapsed < duration) {
-			double eased =
-				find_animation_curve_at((double)elapsed / duration, MOVE);
-			inset = from + (int32_t)((target - from) * eased +
-									 (target > from ? 0.5 : -0.5));
-		} else {
-			c->group_bar_slide_started = 0;
-		}
-
-		if (inset != c->group_bar_inset) {
-			group_bar_set_inset(c, inset);
+		for (Client *it = client_group_head(c); it; it = it->group_next) {
+			group_bar_slide_step(it, now, duration);
 		}
 	}
 }
@@ -5270,8 +5342,13 @@ static bool group_bar_sliding(void) {
 	Client *c;
 
 	wl_list_for_each(c, &server.clients, link) {
-		if (c->group_bar_slide_started) {
-			return true;
+		if (group_bar_owner(c) != c) {
+			continue;
+		}
+		for (Client *it = client_group_head(c); it; it = it->group_next) {
+			if (it->group_bar_slide_started) {
+				return true;
+			}
 		}
 	}
 	return false;
@@ -5286,19 +5363,21 @@ static int group_bar_slide_cb(void *data) {
 	return 0;
 }
 
-/* Is the pointer in this window's reveal zone: the top border, the bar while
+/* Is the pointer in this group's reveal zone: the top border, the bar while
  * it shows, or the top `group_bar_reveal_px` of the surface while it is
- * hidden. */
+ * hidden. The zone is the shown member's frame: a parked member has no
+ * frame, and a parked head's old geom is not where the group is drawn. */
 static bool group_bar_pointer_in_zone(Client *c, double x, double y) {
-	if (!c->mon) {
+	Client *shown = group_bar_owner(c);
+	if (!shown || !shown->mon) {
 		return false;
 	}
 
-	int32_t inset = client_group_bar_inset(c);
-	int32_t bottom = c->geom.y + (int32_t)c->bw +
-					(inset > 0 ? inset : config.group_bar_reveal_px);
-	return x >= c->geom.x && x < c->geom.x + c->geom.width &&
-		   y >= c->geom.y && y < bottom;
+	int32_t inset = client_group_bar_inset(shown);
+	int32_t bottom = shown->geom.y + (int32_t)shown->bw +
+					 (inset > 0 ? inset : config.group_bar_reveal_px);
+	return x >= shown->geom.x && x < shown->geom.x + shown->geom.width &&
+		   y >= shown->geom.y && y < bottom;
 }
 
 void client_group_bar_hold(Client *c) {
@@ -5312,21 +5391,22 @@ void client_group_bar_hold(Client *c) {
 }
 
 void client_group_bar_schedule_hide(Client *c) {
-	if (!config.group_bar_autohide || !c || !c->group_bar ||
-		!c->group_bar_shown) {
+	Client *shown = group_bar_owner(c);
+	if (!config.group_bar_autohide || !shown || !shown->group_bar ||
+		!shown->group_bar_shown) {
 		return;
 	}
 
 	/* Under the pointer it stays; moving off the bar starts the timer. */
-	if (group_bar_pointer_in_zone(c, server.cursor->x, server.cursor->y)) {
+	if (group_bar_pointer_in_zone(shown, server.cursor->x, server.cursor->y)) {
 		return;
 	}
-	if (c->group_bar_hide_at) {
+	if (shown->group_bar_hide_at) {
 		return;
 	}
 
 	uint32_t at = get_now_in_ms() + config.group_bar_autohide_ms;
-	for (Client *it = client_group_head(c); it; it = it->group_next) {
+	for (Client *it = client_group_head(shown); it; it = it->group_next) {
 		it->group_bar_hide_at = at;
 	}
 	group_bar_arm(&server.group_bar_hide_timer, group_bar_hide_cb, at);
@@ -5339,13 +5419,14 @@ static void client_group_bar_cancel_reveal(Client *c) {
 }
 
 static void group_bar_schedule_reveal(Client *c) {
-	if (c->group_bar_reveal_at || c->group_bar_shown || c->isfullscreen ||
-		!client_wants_group_bar(c)) {
+	Client *shown = group_bar_owner(c);
+	if (!shown || shown->group_bar_reveal_at || shown->group_bar_shown ||
+		shown->isfullscreen || !client_wants_group_bar(shown)) {
 		return;
 	}
 
 	uint32_t at = get_now_in_ms() + config.group_bar_reveal_delay_ms;
-	for (Client *it = client_group_head(c); it; it = it->group_next) {
+	for (Client *it = client_group_head(shown); it; it = it->group_next) {
 		it->group_bar_reveal_at = at;
 	}
 	group_bar_arm(&server.group_bar_reveal_timer, group_bar_reveal_cb, at);
@@ -5374,8 +5455,9 @@ static int group_bar_hide_cb(void *data) {
 	Client *c, *tmp;
 
 	wl_list_for_each_safe(c, tmp, &server.clients, link) {
-		/* Members share the head's deadline and it hides them all. */
-		if (client_group_head(c) != c ||
+		/* Members share the shown member's deadline and it hides them
+		 * all, whichever member is the chain's head. */
+		if (group_bar_owner(c) != c ||
 			!group_bar_deadline_reached(c->group_bar_hide_at, now)) {
 			continue;
 		}
@@ -5398,7 +5480,7 @@ static int group_bar_reveal_cb(void *data) {
 	Client *c, *tmp;
 
 	wl_list_for_each_safe(c, tmp, &server.clients, link) {
-		if (client_group_head(c) != c ||
+		if (group_bar_owner(c) != c ||
 			!group_bar_deadline_reached(c->group_bar_reveal_at, now)) {
 			continue;
 		}
@@ -5418,15 +5500,16 @@ static int group_bar_reveal_cb(void *data) {
 }
 
 void client_group_bar_set_shown(Client *c, bool shown, bool animate) {
-	if (!c || !c->group_bar) {
+	Client *owner = group_bar_owner(c);
+	if (!owner || !owner->group_bar) {
 		return;
 	}
 
 	uint32_t now = get_now_in_ms();
-	int32_t target = group_bar_target_inset(c, shown);
+	int32_t target = group_bar_target_inset(owner, shown);
 	bool slide = animate && config.group_bar_slide_ms > 0;
 
-	for (Client *it = client_group_head(c); it; it = it->group_next) {
+	for (Client *it = client_group_head(owner); it; it = it->group_next) {
 		it->group_bar_shown = shown;
 		it->group_bar_hide_at = 0;
 		it->group_bar_reveal_at = 0;
@@ -5470,7 +5553,7 @@ void client_group_bar_pointer_motion(Client *hit, MangoBarDecoration *bar) {
 											   server.cursor->y)) {
 		in = hit;
 	}
-	Client *zone = client_group_head(in);
+	Client *zone = group_bar_owner(in);
 
 	/* Whatever the pointer is doing to another bar does not hide this one. */
 	bool busy = server.cursor_mode != CurNormal ||
@@ -5479,7 +5562,7 @@ void client_group_bar_pointer_motion(Client *hit, MangoBarDecoration *bar) {
 
 	Client *c;
 	wl_list_for_each(c, &server.clients, link) {
-		if (client_group_head(c) != c || !c->group_bar || c->iskilling) {
+		if (group_bar_owner(c) != c || !c->group_bar || c->iskilling) {
 			continue;
 		}
 
@@ -5544,7 +5627,7 @@ void client_group_bar_recheck(Client *c) {
 /* The config was reloaded: a shown bar follows a new height, and a bar that
  * is no longer autohidden comes back. */
 void client_group_bar_sync_config(Client *c) {
-	if (!c || !c->group_bar || client_group_head(c) != c) {
+	if (!c || !c->group_bar || group_bar_owner(c) != c) {
 		return;
 	}
 
@@ -5557,6 +5640,26 @@ void client_group_bar_sync_config(Client *c) {
 	if (c->group_bar_inset != (int32_t)config.group_bar_height) {
 		client_group_bar_set_shown(c, true, true);
 	}
+}
+
+/* The incoming shown member takes the group's strip state, so switching tabs
+ * while the strip is up leaves it up (and its hide timer running), and
+ * switching while it is hidden leaves it hidden. */
+static void group_bar_state_inherit(Client *c, Client *src) {
+	if (!c || !src) {
+		return;
+	}
+
+	c->group_bar_wanted = src->group_bar_wanted;
+	c->group_bar_shown = src->group_bar_shown;
+	c->group_bar_hide_at = src->group_bar_hide_at;
+	c->group_bar_reveal_at = src->group_bar_reveal_at;
+	c->group_bar_slide_from = src->group_bar_slide_from;
+	c->group_bar_slide_target = src->group_bar_slide_target;
+	c->group_bar_slide_started = src->group_bar_slide_started;
+	c->group_bar_settling = src->group_bar_settling;
+	c->group_bar_inset = src->group_bar_inset;
+	c->need_output_flush = true;
 }
 
 /* A window joined a group: the strip shows and hides as one, so it takes the
@@ -5572,15 +5675,10 @@ void client_group_bar_adopt(Client *c) {
 		return;
 	}
 
-	c->group_bar_wanted = src->group_bar_wanted;
-	c->group_bar_shown = src->group_bar_shown;
-	c->group_bar_hide_at = src->group_bar_hide_at;
-	c->group_bar_reveal_at = src->group_bar_reveal_at;
-	c->group_bar_slide_from = src->group_bar_slide_from;
-	c->group_bar_slide_target = src->group_bar_slide_target;
-	c->group_bar_slide_started = src->group_bar_slide_started;
-	if (c->group_bar_inset != src->group_bar_inset) {
-		group_bar_set_inset(c, src->group_bar_inset);
+	int32_t old_inset = c->group_bar_inset;
+	group_bar_state_inherit(c, src);
+	if (c->group_bar_inset != old_inset) {
+		group_bar_set_inset(c, c->group_bar_inset);
 	}
 }
 
