@@ -4339,6 +4339,12 @@ void client_replace(Client *c, Client *w, bool is_group_change_member,
 
 	c->bw = w->bw;
 	c->isfloating = w->isfloating;
+	/* A group member swapped in over its shown sibling continues the
+	 * group's `traditional` state: without this a tab switch kept the
+	 * geometry but lost the zone. */
+	c->trad_zone = w->trad_zone;
+	c->trad_float_geom = w->trad_float_geom;
+	c->trad_floated = w->trad_floated;
 	c->isurgent = w->isurgent;
 	c->is_in_scratchpad = w->is_in_scratchpad;
 	c->isfloating_before_scratchpad = w->isfloating_before_scratchpad;

@@ -13,8 +13,10 @@
 #include "mango/manage/client.h"
 #include "mango/manage/monitor.h"
 #include "mango/input/pointer.h"
+#include <limits.h>
 #include <math.h>
 #include <scenefx/types/wlr_scene.h>
+#include <stdlib.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_scene.h>
@@ -821,20 +823,388 @@ static void traditional_restore_pushed(Monitor *m) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Auto-snap on entering `traditional`                                 */
+/* ------------------------------------------------------------------ */
+
+/* One tiled window at the moment of the switch. A group is represented by
+ * its shown member; the parked members follow through client_replace(). */
+typedef struct TradUnit {
+	Client *c;
+	struct wlr_box box; /* target frame at the switch, c->geom */
+	int64_t area;
+	int32_t cx, cy;
+	int32_t rank; /* focus-stack order: lower is nearer the top */
+	int32_t zone;
+	bool maximize;
+	bool keep;
+	int32_t uf;
+} TradUnit;
+
+typedef struct TradSnap {
+	TradUnit *units;
+	int32_t count;
+} TradSnap;
+
+/* The windows that make up the view being switched: visible, tiled on this
+ * monitor and tag, not minimized/fullscreen/maximized, and not mid-drag. */
+static bool trad_unit_candidate(Client *c, Monitor *m) {
+	if (!c || c->mon != m || c->iskilling || c->isminimized)
+		return false;
+	if (!VISIBLEON(c, m))
+		return false;
+	if (c->isfloating || c->isfullscreen || c->ismaximizescreen)
+		return false;
+	if (c == server.grab_client || c->drag_to_tile)
+		return false;
+	/* Only the shown member of a group is in server.clients; guard anyway. */
+	if (client_is_group_member(c) && client_group_active(c) != c)
+		return false;
+	return true;
+}
+
+static int64_t trad_box_area(const struct wlr_box *b) {
+	if (b->width <= 0 || b->height <= 0)
+		return 0;
+	return (int64_t)b->width * b->height;
+}
+
+static int64_t trad_box_overlap(const struct wlr_box *a,
+								const struct wlr_box *b) {
+	int64_t x1 = a->x > b->x ? a->x : b->x;
+	int64_t y1 = a->y > b->y ? a->y : b->y;
+	int64_t x2 = a->x + a->width < b->x + b->width ? a->x + a->width
+												  : b->x + b->width;
+	int64_t y2 = a->y + a->height < b->y + b->height ? a->y + a->height
+													 : b->y + b->height;
+	if (x2 <= x1 || y2 <= y1)
+		return 0;
+	return (x2 - x1) * (y2 - y1);
+}
+
+/* Less than half of the tiled area is on the monitor. */
+static bool trad_unit_offscreen(Monitor *m, const struct wlr_box *b) {
+	int64_t area = trad_box_area(b);
+	if (area <= 0)
+		return true;
+	return trad_box_overlap(b, &m->m) * 2 < area;
+}
+
+/* Two units overlap when their boxes overlap by more than a quarter of the
+ * smaller one: monocle/deck stack windows on one box. */
+static bool trad_units_overlap(const TradUnit *a, const TradUnit *b) {
+	int64_t smaller = a->area < b->area ? a->area : b->area;
+	if (smaller <= 0)
+		return false;
+	return trad_box_overlap(&a->box, &b->box) * 4 > smaller;
+}
+
+static int32_t trad_uf_find(TradUnit *u, int32_t i) {
+	while (u[i].uf != i) {
+		u[i].uf = u[u[i].uf].uf;
+		i = u[i].uf;
+	}
+	return i;
+}
+
+static void trad_uf_union(TradUnit *u, int32_t a, int32_t b) {
+	a = trad_uf_find(u, a);
+	b = trad_uf_find(u, b);
+	if (a != b)
+		u[b].uf = a;
+}
+
+static int trad_cmp_area_desc(const void *pa, const void *pb) {
+	const TradUnit *a = *(const TradUnit *const *)pa;
+	const TradUnit *b = *(const TradUnit *const *)pb;
+	if (a->area != b->area)
+		return a->area > b->area ? -1 : 1;
+	if (a->c->id != b->c->id)
+		return a->c->id < b->c->id ? -1 : 1;
+	return 0;
+}
+
+static int trad_cmp_cy(const void *pa, const void *pb) {
+	const TradUnit *a = *(const TradUnit *const *)pa;
+	const TradUnit *b = *(const TradUnit *const *)pb;
+	if (a->cy != b->cy)
+		return a->cy < b->cy ? -1 : 1;
+	if (a->c->id != b->c->id)
+		return a->c->id < b->c->id ? -1 : 1;
+	return 0;
+}
+
+/* Snapshot the units before anything is floated: c->geom is the target
+ * frame, not the mid-animation box. Off-screen units and all but the
+ * topmost window of an overlapping set are dropped from the units (they
+ * float with the rest). */
+static void trad_snapshot_units(Monitor *m, TradSnap *snap) {
+	Client *c = NULL;
+	int32_t cap = 0, n = 0, i, j;
+
+	snap->units = NULL;
+	snap->count = 0;
+
+	wl_list_for_each(c, &server.clients, link) {
+		if (trad_unit_candidate(c, m))
+			cap++;
+	}
+	if (!cap)
+		return;
+
+	TradUnit *u = calloc((size_t)cap, sizeof(*u));
+	if (!u)
+		return;
+
+	wl_list_for_each(c, &server.clients, link) {
+		if (!trad_unit_candidate(c, m))
+			continue;
+		u[n].c = c;
+		u[n].box = c->geom;
+		u[n].area = trad_box_area(&c->geom);
+		u[n].cx = c->geom.x + c->geom.width / 2;
+		u[n].cy = c->geom.y + c->geom.height / 2;
+		u[n].rank = INT32_MAX;
+		u[n].zone = TRAD_NONE;
+		u[n].keep = !trad_unit_offscreen(m, &c->geom);
+		u[n].uf = n;
+		n++;
+	}
+
+	/* Focus order is the stacking order: focus lifts raise the window. */
+	int32_t rank = 0;
+	Client *f = NULL;
+	wl_list_for_each(f, &server.focus_stack, flink) {
+		for (i = 0; i < n; i++) {
+			if (u[i].c == f) {
+				u[i].rank = rank;
+				break;
+			}
+		}
+		rank++;
+	}
+
+	for (i = 0; i < n; i++) {
+		if (!u[i].keep)
+			continue;
+		for (j = i + 1; j < n; j++) {
+			if (u[j].keep && trad_units_overlap(&u[i], &u[j]))
+				trad_uf_union(u, i, j);
+		}
+	}
+
+	int32_t *top = calloc((size_t)n, sizeof(*top));
+	if (!top) {
+		free(u);
+		return;
+	}
+	for (i = 0; i < n; i++)
+		top[i] = -1;
+	for (i = 0; i < n; i++) {
+		if (!u[i].keep)
+			continue;
+		int32_t root = trad_uf_find(u, i);
+		if (top[root] < 0 || u[i].rank < u[top[root]].rank)
+			top[root] = i;
+	}
+	for (i = 0; i < n; i++) {
+		if (u[i].keep && top[trad_uf_find(u, i)] != i)
+			u[i].keep = false;
+	}
+	free(top);
+
+	snap->units = u;
+	snap->count = n;
+}
+
+/* Reserve a zone for a unit. A unit whose zone is already taken stays
+ * floating; the assignment is visible to the following checks through
+ * c->trad_zone. */
+static void trad_assign_zone(Monitor *m, uint32_t mask, TradUnit *u,
+							 int32_t zone) {
+	if (!u || u->zone != TRAD_NONE || zone == TRAD_NONE)
+		return;
+	if (!traditional_zone_free(m, mask, zone))
+		return;
+	u->zone = zone;
+	u->c->trad_zone = zone;
+}
+
+/* Left (or right) side of case B. `list` is in vertical order. */
+static void trad_assign_side(Monitor *m, uint32_t mask, TradUnit **list,
+							 int32_t n, bool left) {
+	if (n <= 0)
+		return;
+
+	if (n == 1) {
+		trad_assign_zone(m, mask, list[0], left ? TRAD_LEFT : TRAD_RIGHT);
+		return;
+	}
+
+	if (n == 2) {
+		trad_assign_zone(m, mask, list[0], left ? TRAD_TL : TRAD_TR);
+		trad_assign_zone(m, mask, list[1], left ? TRAD_BL : TRAD_BR);
+		return;
+	}
+
+	/* 3 or more: the two largest take the quadrants by vertical order. */
+	TradUnit *best[2] = {NULL, NULL};
+	for (int32_t i = 0; i < n; i++) {
+		if (!best[0] || list[i]->area > best[0]->area) {
+			best[1] = best[0];
+			best[0] = list[i];
+		} else if (!best[1] || list[i]->area > best[1]->area) {
+			best[1] = list[i];
+		}
+	}
+	if (!best[0] || !best[1])
+		return;
+	TradUnit *top = best[0]->cy <= best[1]->cy ? best[0] : best[1];
+	TradUnit *bottom = top == best[0] ? best[1] : best[0];
+	trad_assign_zone(m, mask, top, left ? TRAD_TL : TRAD_TR);
+	trad_assign_zone(m, mask, bottom, left ? TRAD_BL : TRAD_BR);
+}
+
+/* Cases A, B and C, measured on the snapshot boxes. */
+static void trad_classify(Monitor *m, uint32_t tag, uint32_t mask,
+						  TradSnap *snap) {
+	TradUnit **kept = NULL;
+	int32_t n = 0, i;
+
+	if (!snap || !snap->units || snap->count <= 0)
+		return;
+
+	kept = calloc((size_t)snap->count, sizeof(*kept));
+	if (!kept)
+		return;
+	for (i = 0; i < snap->count; i++)
+		if (snap->units[i].keep)
+			kept[n++] = &snap->units[i];
+	if (!n) {
+		free(kept);
+		return;
+	}
+
+	if (n == 1) {
+		/* Case A: maximize, unless one is already maximized here. */
+		if (!traditional_maximized_client(m, mask, kept[0]->c))
+			kept[0]->maximize = true;
+		free(kept);
+		return;
+	}
+
+	bool full_width = false;
+	for (i = 0; i < n; i++) {
+		if ((int64_t)kept[i]->box.width * 100 >=
+			(int64_t)m->w.width * 75) {
+			full_width = true;
+			break;
+		}
+	}
+
+	if (n >= 5 || full_width) {
+		/* Case C: the largest four take the free quadrant nearest
+		 * their centre. Tie order: left, then top. */
+		qsort(kept, (size_t)n, sizeof(*kept), trad_cmp_area_desc);
+		static const int32_t quadrants[4] = {TRAD_TL, TRAD_BL, TRAD_TR,
+											 TRAD_BR};
+		int32_t take = n < 4 ? n : 4;
+		for (i = 0; i < take; i++) {
+			TradUnit *u = kept[i];
+			int32_t best = TRAD_NONE;
+			int64_t bestd = 0;
+			for (int32_t k = 0; k < 4; k++) {
+				int32_t zone = quadrants[k];
+				if (!traditional_zone_free(m, mask, zone))
+					continue;
+				struct wlr_box q;
+				traditional_zone_geometry(m, tag, zone, &q);
+				int64_t qx = q.x + q.width / 2;
+				int64_t qy = q.y + q.height / 2;
+				int64_t dx = u->cx - qx, dy = u->cy - qy;
+				int64_t d = dx * dx + dy * dy;
+				if (best == TRAD_NONE || d < bestd) {
+					best = zone;
+					bestd = d;
+				}
+			}
+			if (best != TRAD_NONE)
+				trad_assign_zone(m, mask, u, best);
+		}
+		free(kept);
+		return;
+	}
+
+	/* Case B: keep the shape, left and right halves. */
+	int32_t middle = m->m.x + m->m.width / 2;
+	TradUnit **left = calloc((size_t)n, sizeof(*left));
+	TradUnit **right = calloc((size_t)n, sizeof(*right));
+	if (!left || !right) {
+		free(left);
+		free(right);
+		free(kept);
+		return;
+	}
+	int32_t nl = 0, nr = 0;
+	for (i = 0; i < n; i++) {
+		if (kept[i]->cx < middle)
+			left[nl++] = kept[i];
+		else
+			right[nr++] = kept[i];
+	}
+	qsort(left, (size_t)nl, sizeof(*left), trad_cmp_cy);
+	qsort(right, (size_t)nr, sizeof(*right), trad_cmp_cy);
+	trad_assign_side(m, mask, left, nl, true);
+	trad_assign_side(m, mask, right, nr, false);
+
+	free(left);
+	free(right);
+	free(kept);
+}
+
+/* Float units have already been floated at this point. Snap the chosen ones
+ * directly: this never pushes an occupant out, and units without a free
+ * zone stay floating. */
+static void trad_apply_snap(Monitor *m, uint32_t tag, TradSnap *snap) {
+	if (!snap || !snap->units)
+		return;
+
+	trad_classify(m, tag, m->tagset[m->seltags] & TAGMASK, snap);
+
+	for (int32_t i = 0; i < snap->count; i++) {
+		TradUnit *u = &snap->units[i];
+		if (u->maximize) {
+			client_set_maximize_screen(u->c, 1, false);
+		} else if (u->zone != TRAD_NONE) {
+			struct wlr_box box;
+			traditional_zone_geometry(m, tag, u->zone, &box);
+			resize(u->c, box, (ResizeOpts){.interact = 0});
+		}
+	}
+}
+
+/* ------------------------------------------------------------------ */
 /* Sync on layout changes                                              */
 /* ------------------------------------------------------------------ */
 
 void traditional_sync_view(Monitor *m) {
 	static int32_t syncing;
 	Client *c = NULL;
+	TradSnap snap = {0};
 
 	if (syncing || !m || m->iscleanuping || !m->pertag || m->isoverview ||
 		!m->wlr_output->enabled)
 		return;
 
 	uint32_t tag = get_mon_curtag(m);
+	int32_t layout = m->pertag->ltidxs[tag]->id;
+	int32_t last = m->pertag->trad_last_layout[tag];
+	bool entered = layout == TRADITIONAL && last >= 0 && last != TRADITIONAL;
 
-	if (m->pertag->ltidxs[tag]->id == TRADITIONAL) {
+	/* Snapshot the tiled views before the float pass below moves them. */
+	if (entered)
+		trad_snapshot_units(m, &snap);
+
+	if (layout == TRADITIONAL) {
 		/* Every ordinary visible window floats; maximized and fullscreen
 		 * windows keep their state and stay covered as they are. */
 		wl_list_for_each(c, &server.clients, link) {
@@ -854,6 +1224,11 @@ void traditional_sync_view(Monitor *m) {
 				c->float_geom.height > 0)
 				c->trad_float_geom = c->float_geom;
 		}
+		/* A real switch into `traditional`: snap the snapshot units into
+		 * the matching zones. Runs once; the next sync sees `last` as
+		 * TRADITIONAL. */
+		if (entered)
+			trad_apply_snap(m, tag, &snap);
 		/* A window keeps its zone only when no other window blocks it
 		 * (moved-in windows whose zone is taken here float instead). */
 		wl_list_for_each(c, &server.clients, link) {
@@ -896,6 +1271,11 @@ void traditional_sync_view(Monitor *m) {
 		}
 		traditional_check_ratios(m, tag);
 	}
+
+	/* Remember this tag's layout for the next sync. -1 stays -1 until the
+	 * tag's first sync, so a first view never auto-snaps. */
+	m->pertag->trad_last_layout[tag] = layout;
+	free(snap.units);
 
 	/* Pushed-out windows return once their zone frees again. Guarded so the
 	 * arrange this can trigger does not re-enter the whole pass. */
