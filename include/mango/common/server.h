@@ -152,6 +152,14 @@ struct MangoServer {
 	bool group_bar_drag_pending;
 	Client *group_bar_drag_client;
 	double group_bar_drag_x, group_bar_drag_y;
+	/* True while the pending bar drag is a right-button drag that keeps the
+	 * group together. */
+	bool group_bar_drag_whole_group;
+	/* A right-press on a title bar opens the window menu on release, unless
+	 * the pointer moved far enough to start a move. */
+	bool group_bar_menu_pending;
+	Client *group_bar_menu_client;
+	double group_bar_menu_x, group_bar_menu_y;
 	MangoBarDecoration *group_bar_hover;
 	int32_t group_bar_hover_button;
 	MangoBarDecoration *group_bar_pressed_bar;
@@ -171,6 +179,9 @@ struct MangoServer {
 	uint32_t group_drop_at;
 	struct wl_event_source *group_drop_timer;
 	bool group_drop_armed;
+	/* The running move grab is a right-drag of a whole group: do not join
+	 * it into a window it dwells over. */
+	bool grab_group_whole;
 	/* A maximized grab waits for the first motion past 5 px before it
 	 * un-maximizes. */
 	bool grab_unmaximize_pending;
