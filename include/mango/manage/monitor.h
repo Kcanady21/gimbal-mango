@@ -123,6 +123,9 @@ struct Pertag {
 	float trad_col[PERTAG_SLOTS];
 	float trad_left_row[PERTAG_SLOTS];
 	float trad_right_row[PERTAG_SLOTS];
+	/* Layout id this tag had at its last `traditional_sync_view`. -1 until
+	 * the tag's first sync, so the first view of a tag never auto-snaps. */
+	int32_t trad_last_layout[PERTAG_SLOTS];
 	struct DwindleNode *dwindle_root[PERTAG_SLOTS];
 	const Layout *config_ltidxs[PERTAG_SLOTS];
 	const Layout *ltidxs[PERTAG_SLOTS];
