@@ -6186,7 +6186,11 @@ void handle_xwayland_surface_request_configure(struct wl_listener *listener,
 	 */
 	c->xwl_req_valid = false;
 
-	if (c->isfloating && c != server.grab_client) {
+	/* A maximized or fullscreen window keeps the box it was given, even
+	 * when it floats (traditional layout floats everything): Zoom asks to
+	 * grow by the chat panel's width and would hang off the screen. */
+	if (c->isfloating && c != server.grab_client && !c->ismaximizescreen &&
+		!c->isfullscreen) {
 		/* The client's request is its surface box; the frame around it also
 		 * holds the title bar while one is shown. Use the inset the surface
 		 * was last configured with, so a bar sliding in or out does not move
