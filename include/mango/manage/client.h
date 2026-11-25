@@ -525,6 +525,7 @@ void client_sync_layer(Client *c);
 void client_add_group_bar(Client *c);
 bool client_wants_group_bar(Client *c);
 int32_t client_group_bar_inset(Client *c);
+bool group_bar_slide_frames(Monitor *m);
 void client_update_group_bar_title(Client *c);
 void client_set_group_bar_config(Client *c);
 void client_remove_group_bar(Client *c);

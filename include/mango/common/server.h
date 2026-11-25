@@ -164,7 +164,6 @@ struct MangoServer {
 	 * at the nearest deadline among them and holds no client. */
 	struct wl_event_source *group_bar_hide_timer;
 	struct wl_event_source *group_bar_reveal_timer;
-	struct wl_event_source *group_bar_slide_timer;
 	bool drop_to_group;
 	/* Hover-to-group: the window under the dragged one, the dwell
 	 * deadline, and the one-shot timer that arms the drop. */
