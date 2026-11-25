@@ -1188,6 +1188,7 @@ bool pointer_begin_move_resize(Client *gc, uint32_t mode, double x, double y,
 	server.grab_trad_unsnap_zone = 0;
 	server.grab_trad_split = TRAD_SPLIT_NONE;
 	server.grab_trad_origin = false;
+	server.grab_group_whole = false;
 
 	/* Grabbing the inner edge of a snapped window resizes the split line
 	 * (border grabs and Super+right-drag alike); outer edges do nothing. */
@@ -1287,6 +1288,7 @@ void pointer_end_grab_client(bool follow_pointer) {
 	if (move_grab)
 		client_drag_card_finish(gc);
 	pointer_group_drop_cancel();
+	server.grab_group_whole = false;
 	server.grab_unmaximize_pending = false;
 	/* A plain click on a resize border must not snap the window; every other
 	 * grab keeps snapping as before, even when the pointer never moved. */
@@ -1533,7 +1535,8 @@ static void group_drop_hide_previews(void) {
 static int group_drop_timer_cb(void *data) {
 	server.group_drop_at = 0;
 	if (!config.group_drop_hover_ms || server.cursor_mode != CurMove ||
-		!server.grab_client || !server.group_drop_candidate) {
+		server.grab_group_whole || !server.grab_client ||
+		!server.group_drop_candidate) {
 		pointer_group_drop_cancel();
 		return 0;
 	}
@@ -1857,16 +1860,31 @@ void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
 		double ddy = server.cursor->y - server.group_bar_drag_y;
 		if (ddx * ddx + ddy * ddy >= 25.0) {
 			Client *dc = server.group_bar_drag_client;
+			bool whole_group = server.group_bar_drag_whole_group;
 			server.group_bar_drag_pending = false;
 			server.group_bar_drag_client = NULL;
+			server.group_bar_drag_whole_group = false;
+			/* A drag cancels the menu this right-press would have opened. */
+			server.group_bar_menu_pending = false;
+			server.group_bar_menu_client = NULL;
 			if (dc && !dc->iskilling) {
-				if (client_is_group_member(dc))
+				/* Left-drag on a tab tears it out of its group; a
+				 * right-drag moves the whole group and leaves it
+				 * together. */
+				if (!whole_group && client_is_group_member(dc))
 					client_group_leave(dc);
 				client_focus(dc, 1);
 				dc->drag_from_bar = true;
 				if (pointer_begin_move_resize(dc, CurMove, server.cursor->x,
-											  server.cursor->y, 0))
-					server.grab_button = BTN_LEFT;
+											  server.cursor->y, 0)) {
+					/* The release that ends this grab is the button that
+					 * started it: right for a whole-group drag. */
+					server.grab_button = whole_group ? BTN_RIGHT : BTN_LEFT;
+					server.grab_group_whole =
+						whole_group && client_is_group_member(dc);
+					if (server.grab_group_whole)
+						pointer_group_drop_cancel();
+				}
 				client_group_bar_hold(dc);
 			}
 		}
@@ -1905,7 +1923,9 @@ void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
 		/* Hover-to-group replaces upstream's drop-on-bar join. */
 		Client *closet_drop_client = NULL;
 		server.drop_to_group = false;
-		if (wsov_drop_target)
+		/* A right-drag that carries a whole group never joins it into a
+		 * window it dwells over. */
+		if (wsov_drop_target || server.grab_group_whole)
 			pointer_group_drop_cancel();
 		else
 			group_drop_update(server.grab_client);
@@ -2433,12 +2453,38 @@ bool pointer_process_button_press(struct wlr_pointer_button_event *event) {
 			return true;
 		}
 
-		/* Right-click on a tab or group bar: window menu for that window. */
-		if (bar && bar->node_data && event->button == BTN_RIGHT &&
+		/* Right-press on a title bar. Without movement this opens the
+		 * window menu on release; after 5 px it moves the whole group.
+		 * Tab strips keep their old right-click behaviour below. */
+		if (bar && !bar->is_tab && bar->node_data &&
+			event->button == BTN_RIGHT &&
 			!CLEANMASK(keyboard_hard_modifiers())) {
-			client_group_bar_hold((Client *)bar->node_data);
-			window_menu_open((Client *)bar->node_data, server.cursor->x,
-							 server.cursor->y);
+			Client *tc = (Client *)bar->node_data;
+			/* Select the pressed tab first, so a click on a non-shown
+			 * segment opens the menu for that member and a drag starts
+			 * on it (it becomes the group's shown member). */
+			client_handle_decorate_click(bar);
+			client_group_bar_hold(tc);
+			server.group_bar_menu_pending = true;
+			server.group_bar_menu_client = tc;
+			server.group_bar_menu_x = server.cursor->x;
+			server.group_bar_menu_y = server.cursor->y;
+			server.group_bar_drag_pending = true;
+			server.group_bar_drag_client = tc;
+			server.group_bar_drag_x = server.cursor->x;
+			server.group_bar_drag_y = server.cursor->y;
+			server.group_bar_drag_whole_group = true;
+			server.group_bar_last_click_bar = NULL;
+			return true;
+		}
+
+		/* Right-click on a tab strip: window menu for that window. */
+		if (bar && bar->is_tab && bar->node_data &&
+			event->button == BTN_RIGHT &&
+			!CLEANMASK(keyboard_hard_modifiers())) {
+			Client *tc = (Client *)bar->node_data;
+			client_group_bar_hold(tc);
+			window_menu_open(tc, server.cursor->x, server.cursor->y);
 			return true;
 		}
 
@@ -2511,15 +2557,36 @@ bool pointer_process_button_press(struct wlr_pointer_button_event *event) {
 		Client *bar_click_client = server.group_bar_drag_client;
 		MangoBarDecoration *pressed_bar = server.group_bar_pressed_bar;
 		int32_t pressed_button = server.group_bar_pressed_button;
+		bool menu_pending = server.group_bar_menu_pending;
+		Client *menu_client = server.group_bar_menu_client;
+		double menu_x = server.group_bar_menu_x;
+		double menu_y = server.group_bar_menu_y;
 		server.group_bar_pressed_bar = NULL;
 		server.group_bar_pressed_button = -1;
+		server.group_bar_menu_pending = false;
+		server.group_bar_menu_client = NULL;
 
 		if (server.group_bar_double_click_suppress) {
 			server.group_bar_double_click_suppress = false;
 			server.group_bar_drag_pending = false;
 			server.group_bar_drag_client = NULL;
+			server.group_bar_drag_whole_group = false;
 			server.group_bar_last_click_bar = NULL;
 			server.cursor_mode = CurNormal;
+			return true;
+		}
+
+		/* A right-press that never became a drag now opens the menu, at
+		 * the position of the press, for the window whose bar it was. */
+		if (menu_pending) {
+			server.group_bar_drag_pending = false;
+			server.group_bar_drag_client = NULL;
+			server.group_bar_drag_whole_group = false;
+			server.cursor_mode = CurNormal;
+			if (menu_client && !menu_client->iskilling)
+				window_menu_open(menu_client, menu_x, menu_y);
+			else if (bar_click_client)
+				client_group_bar_schedule_hide(bar_click_client);
 			return true;
 		}
 
@@ -2550,6 +2617,7 @@ bool pointer_process_button_press(struct wlr_pointer_button_event *event) {
 
 		server.group_bar_drag_pending = false;
 		server.group_bar_drag_client = NULL;
+		server.group_bar_drag_whole_group = false;
 		if (bar_click_client)
 			client_group_bar_schedule_hide(bar_click_client);
 		if (server.cursor_mode == CurMove && server.grab_client) {
