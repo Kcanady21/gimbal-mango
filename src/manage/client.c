@@ -5604,6 +5604,10 @@ void client_group_bar_set_shown(Client *c, bool shown, bool animate) {
 			it->group_bar_slide_started = 0;
 			if (it->group_bar_inset != target) {
 				group_bar_set_inset(it, target);
+			} else if (it->group_bar_size_inset != target) {
+				/* The surface never adopted the settled size (a slide was
+				 * retargeted or interrupted at the last step). */
+				group_bar_configure(it, target);
 			}
 		}
 	}
@@ -5715,7 +5719,12 @@ void client_group_bar_sync_config(Client *c) {
 		}
 		return;
 	}
-	if (c->group_bar_inset != (int32_t)config.group_bar_height) {
+	if (c->group_bar_inset != (int32_t)config.group_bar_height ||
+		c->group_bar_size_inset != (int32_t)config.group_bar_height ||
+		c->group_bar_slide_started) {
+		/* A running slide keeps its old target; retarget it, and make sure
+		 * the settled size is configured even if the drawn inset already
+		 * matches the new height. */
 		client_group_bar_set_shown(c, true, true);
 	}
 }
