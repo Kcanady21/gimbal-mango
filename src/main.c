@@ -264,10 +264,6 @@ void cleanup(void) {
 		wl_event_source_remove(server.group_bar_reveal_timer);
 		server.group_bar_reveal_timer = NULL;
 	}
-	if (server.group_bar_slide_timer) {
-		wl_event_source_remove(server.group_bar_slide_timer);
-		server.group_bar_slide_timer = NULL;
-	}
 	if (server.group_drop_timer) {
 		wl_event_source_remove(server.group_drop_timer);
 		server.group_drop_timer = NULL;
