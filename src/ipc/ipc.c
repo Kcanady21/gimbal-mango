@@ -596,6 +596,7 @@ cJSON *build_client_json(Client *c) {
 	cJSON_AddBoolToObject(obj, "is_focused", c->isfocusing);
 	cJSON_AddBoolToObject(obj, "is_fullscreen", c->isfullscreen);
 	cJSON_AddBoolToObject(obj, "is_floating", c->isfloating);
+	cJSON_AddNumberToObject(obj, "trad_zone", c->trad_zone);
 	cJSON_AddBoolToObject(obj, "is_maximized", c->ismaximizescreen);
 	cJSON_AddBoolToObject(obj, "is_global", c->isglobal);
 	cJSON_AddBoolToObject(obj, "is_unglobal", c->isunglobal);
