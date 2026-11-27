@@ -1808,11 +1808,15 @@ void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
 								  &w, &l) >= 0) {
 		c = w;
 		surface = server.seat->pointer_state.focused_surface;
-		if (!l && w && client_is_x11(w) && w->scene_surface) {
+		if (!l && w && client_is_x11(w) && w->scene_surface &&
+			surface->mapped) {
 			/* X11: measure from where the surface really is. c->geom is
 			 * the frame (border, title bar) and is never updated for an
 			 * override-redirect window after it maps; Zoom drags its share
-			 * toolbar by itself, and stale coordinates sent it flying. */
+			 * toolbar by itself, and stale coordinates sent it flying.
+			 * The surface can already be unmapped here: the unmap handler
+			 * calls back into pointer motion after destroying the client's
+			 * scene tree, so scene_surface is a stale pointer by then. */
 			int32_t ox, oy;
 			wlr_scene_node_coords(&w->scene_surface->node, &ox, &oy);
 			sx = server.cursor->x - ox;
@@ -2495,6 +2499,7 @@ bool pointer_process_button_press(struct wlr_pointer_button_event *event) {
 			server.group_bar_drag_pending = false;
 			server.group_bar_drag_client = NULL;
 			server.group_bar_last_click_bar = NULL;
+			server.cursor_mode = CurNormal;
 			return true;
 		}
 
@@ -2515,6 +2520,11 @@ bool pointer_process_button_press(struct wlr_pointer_button_event *event) {
 				group_bar_fire_button(pressed_bar, pressed_button);
 			if (pressed_bar->node_data)
 				client_group_bar_schedule_hide(pressed_bar->node_data);
+			/* The bar consumed this click; it never became a client press.
+			 * Leaving CurPressed here would keep the X11 "measure from the
+			 * focused surface" path armed during the close this button
+			 * just started, after the client's scene tree is destroyed. */
+			server.cursor_mode = CurNormal;
 			return true;
 		}
 
