@@ -707,6 +707,10 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 		config->trackpad_natural_scrolling = atoi(value);
 	} else if (strcmp(key, "cursor_size") == 0) {
 		config->cursor_size = atoi(value);
+	} else if (strcmp(key, "cursor_shake") == 0) {
+		config->cursor_shake = atoi(value);
+	} else if (strcmp(key, "cursor_shake_scale") == 0) {
+		config->cursor_shake_scale = atof(value);
 	} else if (strcmp(key, "cursor_theme") == 0) {
 		if (config->cursor_theme)
 			free(config->cursor_theme);
@@ -2737,6 +2741,8 @@ void set_value_default() {
 	config.drag_lock = 1;
 	config.mouse_natural_scrolling = 0;
 	config.cursor_size = 24;
+	config.cursor_shake = 0;
+	config.cursor_shake_scale = 3.0f;
 	config.trackpad_natural_scrolling = 0;
 	config.mouse_accel_profile = LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE;
 	config.mouse_accel_speed = 0.0;
@@ -3064,6 +3070,9 @@ void override_config(void) {
 	config.float_full_to_top = CLAMP_INT(config.float_full_to_top, 0, 1);
 	config.snap_distance = CLAMP_INT(config.snap_distance, 0, 99999);
 	config.cursor_size = CLAMP_INT(config.cursor_size, 4, 512);
+	config.cursor_shake = CLAMP_INT(config.cursor_shake, 0, 1);
+	config.cursor_shake_scale =
+		CLAMP_FLOAT(config.cursor_shake_scale, 1.5f, 5.0f);
 	config.no_border_when_single =
 		CLAMP_INT(config.no_border_when_single, 0, 1);
 	config.no_radius_when_single =

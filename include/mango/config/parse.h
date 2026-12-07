@@ -641,6 +641,9 @@ typedef struct {
 
 	char *cursor_theme;
 	uint32_t cursor_size;
+	/* Shake to find the pointer (A1). */
+	int32_t cursor_shake;
+	float cursor_shake_scale;
 
 	int32_t single_scratchpad;
 	int32_t xwayland_persistence;
