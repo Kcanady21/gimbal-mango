@@ -1060,6 +1060,14 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 		config->gappoh = atoi(value);
 	} else if (strcmp(key, "gap_outer_vertical") == 0) {
 		config->gappov = atoi(value);
+	} else if (strcmp(key, "gap_outer_top") == 0) {
+		config->gap_outer_top = atoi(value);
+	} else if (strcmp(key, "gap_outer_bottom") == 0) {
+		config->gap_outer_bottom = atoi(value);
+	} else if (strcmp(key, "gap_outer_left") == 0) {
+		config->gap_outer_left = atoi(value);
+	} else if (strcmp(key, "gap_outer_right") == 0) {
+		config->gap_outer_right = atoi(value);
 	} else if (strcmp(key, "scratchpad_width_ratio") == 0) {
 		config->scratchpad_width_ratio = atof(value);
 	} else if (strcmp(key, "scratchpad_height_ratio") == 0) {
@@ -2623,6 +2631,10 @@ void set_value_default() {
 	config.gappiv = 5;
 	config.gappoh = 10;
 	config.gappov = 10;
+	config.gap_outer_top = -1;
+	config.gap_outer_bottom = -1;
+	config.gap_outer_left = -1;
+	config.gap_outer_right = -1;
 	config.scratchpad_width_ratio = 0.8f;
 	config.scratchpad_height_ratio = 0.9f;
 	config.special_dim = 0.5f;
@@ -3152,6 +3164,10 @@ void override_config(void) {
 	config.gappiv = CLAMP_INT(config.gappiv, 0, 1000);
 	config.gappoh = CLAMP_INT(config.gappoh, 0, 1000);
 	config.gappov = CLAMP_INT(config.gappov, 0, 1000);
+	config.gap_outer_top = CLAMP_INT(config.gap_outer_top, -1, 1000);
+	config.gap_outer_bottom = CLAMP_INT(config.gap_outer_bottom, -1, 1000);
+	config.gap_outer_left = CLAMP_INT(config.gap_outer_left, -1, 1000);
+	config.gap_outer_right = CLAMP_INT(config.gap_outer_right, -1, 1000);
 	config.scratchpad_width_ratio =
 		CLAMP_FLOAT(config.scratchpad_width_ratio, 0.0f, 1.0f);
 	config.scratchpad_height_ratio =
