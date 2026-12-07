@@ -1,3 +1,4 @@
+#include "mango/input/cursor_shake.h"
 #include "mango/config/internal.h"
 #include "mango/config/parse.h"
 
@@ -320,6 +321,8 @@ void reapply_monitor_rules(void) {
 }
 
 void reapply_cursor_style(void) {
+	/* Shake to find (A1): its big cursors follow the new theme and size. */
+	cursor_shake_reset();
 	if (server.hide_cursor_source) {
 		wl_event_source_timer_update(server.hide_cursor_source, 0);
 		wl_event_source_remove(server.hide_cursor_source);

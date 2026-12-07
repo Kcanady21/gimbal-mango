@@ -6,6 +6,7 @@
 #include "mango/common/server.h"
 #include "mango/common/util.h"
 #include "mango/dispatch/bind.h"
+#include "mango/input/cursor_shake.h"
 #include "mango/input/device.h"
 #include "mango/input/keyboard.h"
 #include "mango/input/seat.h"
@@ -596,7 +597,8 @@ void handle_request_set_cursor_shape(struct wl_listener *listener, void *data) {
 		last_cursor.valid = true;
 		/* While the resize strip owns the cursor keep showing it; the
 		 * remembered shape is put back when the strip is left. */
-		if (!server.cursor_hidden && !server.hover_resize_edge)
+		if (!server.cursor_hidden && !server.hover_resize_edge &&
+			!cursor_shake_is_big())
 			wlr_cursor_set_xcursor(server.cursor, server.cursor_manager,
 								   wlr_cursor_shape_v1_name(event->shape));
 	}
@@ -919,6 +921,7 @@ void handle_cursor_motion_absolute(struct wl_listener *listener, void *data) {
 	dy = ly - server.cursor->y;
 	pointer_process_motion(event->time_msec, &event->pointer->base, dx, dy, dx,
 						   dy);
+	cursor_shake_motion(event->time_msec, dx, dy);
 }
 
 static int32_t client_resize_grab(Client *c) {
@@ -2051,6 +2054,7 @@ void handle_cursor_motion(struct wl_listener *listener, void *data) {
 						   event->delta_x, event->delta_y, event->unaccel_dx,
 						   event->unaccel_dy);
 	toggle_hotarea(server.cursor->x, server.cursor->y);
+	cursor_shake_motion(event->time_msec, event->delta_x, event->delta_y);
 }
 void pointer_focus(Client *c, struct wlr_surface *surface, double sx, double sy,
 				   uint32_t time) {
@@ -2162,7 +2166,8 @@ void handle_request_set_cursor(struct wl_listener *listener, void *data) {
 
 		/* While the resize strip owns the cursor keep showing it; the
 		 * remembered image is put back when the strip is left. */
-		if (!server.cursor_hidden && !server.hover_resize_edge)
+		if (!server.cursor_hidden && !server.hover_resize_edge &&
+			!cursor_shake_is_big())
 			wlr_cursor_set_surface(server.cursor, event->surface,
 								   event->hotspot_x, event->hotspot_y);
 	}
@@ -2176,6 +2181,18 @@ void handle_start_drag(struct wl_listener *listener, void *data) {
 	drag->icon->data =
 		&wlr_scene_drag_icon_create(server.drag_icon, drag->icon)->node;
 	LISTEN_STATIC(&drag->icon->events.destroy, handle_drag_icon_destroy);
+}
+
+/* The pointer is back to normal size after a shake (A1): the app's cursor,
+ * or the border's, as before. */
+void pointer_shake_restore_cursor(void) {
+	if (server.cursor_hidden) {
+		wlr_cursor_unset_image(server.cursor);
+		return;
+	}
+	pointer_restore_client_cursor();
+	/* A border under the pointer puts its resize cursor back. */
+	pointer_process_motion(0, NULL, 0, 0, 0, 0);
 }
 
 void pointer_cursor_activity(void) {
