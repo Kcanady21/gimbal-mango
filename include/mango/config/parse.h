@@ -556,6 +556,11 @@ typedef struct {
 	uint32_t gappiv;
 	uint32_t gappoh;
 	uint32_t gappov;
+	/* Per-side outer gaps (local/side-gaps); -1 follows gappov/gappoh. */
+	int32_t gap_outer_top;
+	int32_t gap_outer_bottom;
+	int32_t gap_outer_left;
+	int32_t gap_outer_right;
 	uint32_t special_gappih;
 	uint32_t special_gappiv;
 	uint32_t special_gappoh;

@@ -1430,6 +1430,44 @@ bool special_handle_empty_view(Monitor *m, bool from_view) {
 	}
 	return false;
 }
+/* Per-side outer gaps (local/side-gaps). Layouts use the outer gaps in
+ * pairs (gappov top and bottom, gappoh left and right), so each edge of the
+ * work area is moved by the difference between its own gap and its pair's;
+ * the layout's own pair then adds up to each side's value. Only when the
+ * layout uses outer gaps at all: not with gaps toggled off, not with
+ * smart_gaps and a single tiled window, not in monocle with
+ * monocle_no_gap. Returns whether m->w was changed. */
+static bool side_gaps_adjust(Monitor *m, const Layout *layout) {
+	int32_t top = config.gap_outer_top, bottom = config.gap_outer_bottom;
+	int32_t left = config.gap_outer_left, right = config.gap_outer_right;
+	uint32_t n;
+	int32_t dt, db, dl, dr;
+
+	if (top < 0 && bottom < 0 && left < 0 && right < 0)
+		return false;
+	if (!server.enable_gaps)
+		return false;
+	if (layout->id == MONOCLE && config.monocle_no_gap)
+		return false;
+	n = (layout->id == SCROLLER || layout->id == VERTICAL_SCROLLER)
+			? m->visible_scroll_tiling_clients
+			: m->visible_fake_tiling_clients;
+	if (config.smartgaps && n == 1)
+		return false;
+
+	dt = top < 0 ? 0 : top - m->gappov;
+	db = bottom < 0 ? 0 : bottom - m->gappov;
+	dl = left < 0 ? 0 : left - m->gappoh;
+	dr = right < 0 ? 0 : right - m->gappoh;
+	if (m->w.width - dl - dr < 1 || m->w.height - dt - db < 1)
+		return false;
+	m->w.x += dl;
+	m->w.width -= dl + dr;
+	m->w.y += dt;
+	m->w.height -= dt + db;
+	return true;
+}
+
 void arrange(Monitor *m, bool want_animation, bool from_view) {
 
 	if (!m || m->iscleanuping)
@@ -1472,7 +1510,11 @@ void arrange(Monitor *m, bool want_animation, bool from_view) {
 	} else {
 		uint32_t tag = get_mon_curtag(m);
 		const Layout *layout = m->pertag->ltidxs[tag];
+		struct wlr_box work = m->w;
+		bool moved = !is_tag0 && side_gaps_adjust(m, layout);
 		layout->arrange(m);
+		if (moved)
+			m->w = work;
 		if (layout_uses_tag_ratios(layout))
 			sync_tag_ratio_state_from_clients(m, tag);
 	}
