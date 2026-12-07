@@ -85,6 +85,7 @@ void handle_request_start_drag(struct wl_listener *listener, void *data);
 void handle_request_set_cursor(struct wl_listener *listener, void *data);
 void handle_start_drag(struct wl_listener *listener, void *data);
 void pointer_cursor_activity(void);
+void pointer_shake_restore_cursor(void);
 int32_t pointer_hide_cursor(void *data);
 void pointer_warp_to_client(const Client *c);
 void pointer_warp_to_monitor(Monitor *m);

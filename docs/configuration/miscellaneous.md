@@ -22,6 +22,8 @@ description: Advanced settings for XWayland, focus behavior, and system integrat
 | `sloppy_focus` | `1` | Focus follows the mouse cursor. |
 | `warp_cursor` | `1` | Warp the cursor to the center of the window when focus changes via keyboard. |
 | `cursor_open_warp` | `0` | Unconditionally warp the cursor to the center of a newly opened window when it receives initial focus. Requires `warp_cursor = 1`. |
+| `cursor_shake` | `0` | Shake the pointer quickly to make it bigger for a moment, so it's easy to find (`1` to enable). |
+| `cursor_shake_scale` | `3.0` | How big the pointer grows when shaken, times `cursor_size` (1.5–5.0). |
 | `cursor_hide_timeout` | `0` | Hide the cursor after `N` seconds of inactivity (`0` to disable). |
 | `cursor_hide_on_keypress` | `0` | Hide the cursor on keypress. |
 | `drag_tile_to_tile` | `0` | Allow dragging a tiled window onto another to swap their positions. |

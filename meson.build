@@ -139,6 +139,16 @@ executable('mango',
   link_args : link_args,
 )
 
+# Shake to find the pointer (A1): the detector's tests (`meson test`).
+shake_detect_test = executable('shake-detect-test',
+  'tests/shake_detect_test.c',
+  'src/input/shake_detect.c',
+  include_directories : mango_inc,
+  dependencies : [libm],
+  install : false,
+)
+test('shake-detect', shake_detect_test)
+
 # build mmsg
 
 wayland_scanner_client_header = generator(
