@@ -389,6 +389,18 @@ static bool traditional_apply_drop(Client *c, int32_t zone, uint32_t tag) {
 		/* Maximize with Mango's own state. Snapped windows underneath keep
 		 * their zones; a previous maximized window is pushed out. */
 		Client *prev = traditional_maximized_client(m, tag, c);
+		/* Un-maximize goes back to the floating box the drop left. A drop
+		 * on the top edge leaves that box partly above the screen, so keep
+		 * it inside the usable area (below a top bar) first. */
+		struct wlr_box *fg = &c->float_geom;
+		if (fg->width > 0 && fg->height > 0) {
+			fg->width = MANGO_MIN(fg->width, m->w.width);
+			fg->height = MANGO_MIN(fg->height, m->w.height);
+			fg->x = MANGO_MAX(m->w.x, MANGO_MIN(fg->x, m->w.x + m->w.width -
+														  fg->width));
+			fg->y = MANGO_MAX(m->w.y, MANGO_MIN(fg->y, m->w.y + m->w.height -
+														  fg->height));
+		}
 		client_set_maximize_screen(c, 1, true);
 		if (prev) {
 			if (prev->ismaximizescreen)
