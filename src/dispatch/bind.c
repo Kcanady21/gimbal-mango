@@ -421,14 +421,15 @@ bool client_group_leave(Client *tc) {
 	client_focus_group_member(rc);
 	client_group_detach(tc);
 
-	/* On its own again: a rule may apply now, and its bar gets its own
-	 * timer. */
-	client_group_bar_recheck(tc);
-	client_group_bar_schedule_hide(tc);
-
 	tc->is_group_focus = false;
 	tc->mon = rc->mon;
 	client_unpark(tc, rc);
+
+	/* On its own again: a rule may apply now, and its bar gets its own
+	 * timer. After the unpark, so a changed inset is configured (a parked
+	 * window has no monitor to resize on). */
+	client_group_bar_recheck(tc);
+	client_group_bar_schedule_hide(tc);
 	/* rc stays focused: put tc right behind it in the focus stack. */
 	wl_list_remove(&tc->flink);
 	wl_list_insert(rc->flink.next, &tc->flink);
