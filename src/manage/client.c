@@ -5702,7 +5702,12 @@ void client_group_bar_recheck(Client *c) {
 	}
 
 	bool wanted = client_wants_group_bar(c);
-	if (wanted == c->group_bar_wanted) {
+	/* A window that draws its own frame took the group's inset while it
+	 * was grouped, without ever wanting a bar: on its own again it must
+	 * drop that inset even though the decision itself did not change. */
+	bool has_inset = c->group_bar_inset > 0 || c->group_bar_size_inset > 0 ||
+					 c->group_bar_slide_started;
+	if (wanted == c->group_bar_wanted && (wanted || !has_inset)) {
 		return;
 	}
 	c->group_bar_wanted = wanted;
