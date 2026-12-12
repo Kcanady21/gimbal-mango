@@ -484,6 +484,10 @@ typedef struct FocusOpts {
 	bool sloppy;
 } FocusOpts;
 void client_focus(Client *c, FocusOpts opts);
+void focus_hold_set(Client *c);
+void focus_hold_clear(void);
+void focus_hold_forget(Client *c);
+bool focus_hold_blocks(Client *c);
 void client_ensure_constraint(Client *c);
 void client_active(Client *c);
 void client_view_on_monitor(const Arg *arg, bool want_animation, Monitor *m,
