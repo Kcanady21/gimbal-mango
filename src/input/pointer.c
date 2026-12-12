@@ -2063,8 +2063,14 @@ void pointer_focus(Client *c, struct wlr_surface *surface, double sx, double sy,
 	/* A data-device drag owns pointer focus, while its keyboard grab keeps the
 	 * previous keyboard surface. Do not turn each drag motion into a focus
 	 * change: the keyboard focus would be restored after the drag ends. */
-	if (config.sloppyfocus && !server.start_drag_window && !server.seat->drag &&
-		c && time && c->scene && c->scene->node.enabled &&
+	/* A window just brought up (new, activated, keyboard switch) keeps focus
+	 * while the pointer stays over the window it was already on. */
+	bool held = config.sloppyfocus && time && !server.start_drag_window &&
+				!server.seat->drag && focus_hold_blocks(c);
+
+	if (config.sloppyfocus && !held && !server.start_drag_window &&
+		!server.seat->drag && c && time && c->scene &&
+		c->scene->node.enabled &&
 		(!c->mon || !is_overcircle_mode(c->mon)) && !c->animation.tagining &&
 		(surface != server.seat->pointer_state.focused_surface ||
 		 (server.selected_monitor && server.selected_monitor->sel &&
@@ -2300,6 +2306,9 @@ bool pointer_process_button_press(struct wlr_pointer_button_event *event) {
 	if (trackpad_gesture_drag_active()) {
 		return true;
 	}
+
+	/* A click is the pointer choosing a window: no focus hold survives it. */
+	focus_hold_clear();
 
 	keyboard_cancel_pending_release_bind();
 	Monitor *pointer_mon = monitor_at_point(server.cursor->x, server.cursor->y);

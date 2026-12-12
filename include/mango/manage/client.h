@@ -471,6 +471,10 @@ void scene_buffer_apply_opacity(struct wlr_scene_buffer *buffer, int32_t sx,
 void client_set_opacity(Client *c, double opacity);
 bool client_stay_focused_blocks(Client *incoming);
 void client_focus(Client *c, int32_t lift);
+void focus_hold_set(Client *c);
+void focus_hold_clear(void);
+void focus_hold_forget(Client *c);
+bool focus_hold_blocks(Client *c);
 void client_ensure_constraint(Client *c);
 void client_active(Client *c);
 void client_view_on_monitor(const Arg *arg, bool want_animation, Monitor *m,

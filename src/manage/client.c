@@ -2562,6 +2562,10 @@ void handle_client_map(struct wl_listener *listener, void *data) {
 
 	/* A new window opens with its bar, then starts the hide timer. */
 	client_group_bar_schedule_hide(c);
+
+	/* A new window that took focus keeps it until the pointer moves onto
+	 * another window. */
+	focus_hold_set(c);
 	printstatus(IPC_WATCH_ARRANGGE);
 }
 
@@ -2723,6 +2727,7 @@ void handle_client_unmap(struct wl_listener *listener, void *data) {
 		unmapped_mon && unmapped_mon->is_ws_overview &&
 		workspace_overview_active_workspace_will_empty(c);
 	c->iskilling = 1;
+	focus_hold_forget(c);
 	client_drag_card_cancel(c);
 	switcher_remove_client(c);
 	window_menu_client_gone(c);
@@ -2910,6 +2915,7 @@ void handle_client_unmap(struct wl_listener *listener, void *data) {
 void handle_client_destroy(struct wl_listener *listener, void *data) {
 	/* Called when the xdg_toplevel is destroyed. */
 	Client *c = wl_container_of(listener, c, destroy);
+	focus_hold_forget(c);
 	client_drag_card_cancel(c);
 	if (server.group_drop_candidate &&
 		(server.group_drop_candidate == c ||
@@ -3106,6 +3112,7 @@ void handle_client_activation_request(struct wl_listener *listener,
 		if (c->tags & TAG0_MASK) {
 			if (is_special_active(c->mon)) {
 				client_focus(c, 1);
+				focus_hold_set(c);
 			} else {
 				toggle_special_tag_mon(c->mon);
 			}
@@ -3186,6 +3193,80 @@ void client_ensure_constraint(Client *c) {
 	}
 }
 
+void focus_hold_clear(void) {
+	server.focus_hold_active = false;
+	server.focus_hold_under_known = false;
+	server.focus_hold = NULL;
+	server.focus_hold_under = NULL;
+}
+
+void focus_hold_forget(Client *c) {
+	if (server.focus_hold_active &&
+		(server.focus_hold == c || server.focus_hold_under == c))
+		focus_hold_clear();
+}
+
+static bool focus_hold_pointer_in(Client *c) {
+	return c && wlr_box_contains_point(&c->geom, server.cursor->x,
+									   server.cursor->y);
+}
+
+/* Call after a deliberate focus change to c. Holds focus on c while the
+ * pointer stays over the client it is over now. No-op unless c really got
+ * focus and the pointer is outside it. */
+void focus_hold_set(Client *c) {
+	Client *under = NULL;
+
+	focus_hold_clear();
+
+	if (!config.sloppyfocus || !c || c->iskilling || !c->mon ||
+		c->mon->isoverview || client_is_unmanaged(c) ||
+		client_is_x11_popup(c) || !server.selected_monitor ||
+		server.selected_monitor->sel != c)
+		return;
+
+	if (focus_hold_pointer_in(c))
+		return;
+
+	node_at_point(server.cursor->x, server.cursor->y, NULL, &under, NULL,
+				  NULL, NULL, NULL);
+
+	server.focus_hold = c;
+	server.focus_hold_active = true;
+	/* While c's open animation passes under the pointer the scene can show
+	 * c there; learn the real client on the first motion instead. */
+	server.focus_hold_under_known = under != c;
+	server.focus_hold_under = under != c ? under : NULL;
+}
+
+/* Pointer motion over c (time != 0): true when the hold keeps focus where it
+ * is. Clears the hold once the pointer is over something else. */
+bool focus_hold_blocks(Client *c) {
+	if (!server.focus_hold_active)
+		return false;
+
+	/* The held window under the pointer outside its own frame is its open
+	 * animation passing by, not the pointer moving onto it. */
+	if (c && c == server.focus_hold && !focus_hold_pointer_in(c))
+		return true;
+
+	if (!server.focus_hold_under_known) {
+		if (c == server.focus_hold) {
+			focus_hold_clear();
+			return false;
+		}
+		server.focus_hold_under = c;
+		server.focus_hold_under_known = true;
+		return true;
+	}
+
+	if (c == server.focus_hold_under)
+		return true;
+
+	focus_hold_clear();
+	return false;
+}
+
 void client_focus(Client *c, int32_t lift) {
 
 	Client *last_focus_client = NULL;
@@ -3208,6 +3289,9 @@ void client_focus(Client *c, int32_t lift) {
 
 	if (c && c->no_focus)
 		return;
+
+	if (server.focus_hold_active && c != server.focus_hold)
+		focus_hold_clear();
 
 	/* Raise client in stacking order if requested */
 	if (c && lift) {
@@ -3367,7 +3451,7 @@ void client_focus(Client *c, int32_t lift) {
 	pointer_check_confine_client();
 }
 
-void client_active(Client *c) {
+static void client_active_focus(Client *c) {
 	uint32_t target;
 
 	if (client_is_unmanaged(c)) {
@@ -3412,6 +3496,13 @@ void client_active(Client *c) {
 	client_view_on_monitor(&(Arg){.ui = target}, true, c->mon, true);
 	clear_other_fullscreen_on_tag(c);
 	client_focus(c, 1);
+}
+
+/* Activation (dock, taskbar, foreign-toplevel, xdg-activation, focus by id):
+ * the window keeps focus until the pointer moves onto another window. */
+void client_active(Client *c) {
+	client_active_focus(c);
+	focus_hold_set(c);
 }
 
 /* Activating a window (dock/taskbar, foreign-toplevel) un-maximizes and
@@ -6046,6 +6137,7 @@ void handle_xwayland_surface_request_activate(struct wl_listener *listener,
 	if (c->tags & TAG0_MASK) {
 		if (is_special_active(c->mon)) {
 			client_focus(c, 1);
+			focus_hold_set(c);
 		} else {
 			toggle_special_tag_mon(c->mon);
 		}
@@ -6084,6 +6176,7 @@ void handle_xwayland_surface_request_activate(struct wl_listener *listener,
 			client_view_on_monitor(&(Arg){.ui = c->tags}, true, c->mon, true);
 		wlr_xwayland_surface_activate(c->surface.xwayland, 1);
 		client_focus(c, 1);
+		focus_hold_set(c);
 		need_arrange = true;
 	} else if (c != client_focus_top(server.selected_monitor)) {
 		c->isurgent = 1;

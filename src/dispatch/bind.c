@@ -261,6 +261,7 @@ int32_t focus_direction(const Arg *arg) {
 			client_focus(tab_target, 1);
 			if (config.warpcursor)
 				pointer_warp_to_client(tab_target);
+			focus_hold_set(tab_target);
 			return 0;
 		}
 		Arg a = *arg;
@@ -289,6 +290,7 @@ int32_t focus_direction(const Arg *arg) {
 		client_focus(c, 1);
 		if (config.warpcursor)
 			pointer_warp_to_client(c);
+		focus_hold_set(c);
 	} else {
 		// no cross-tag/monitor jumps inside the special workspace
 		if (!is_special_active(server.selected_monitor)) {
@@ -321,6 +323,7 @@ int32_t focus_window_or_workspace(const Arg *arg) {
 		client_focus(c, 1);
 		if (config.warpcursor)
 			pointer_warp_to_client(c);
+		focus_hold_set(c);
 		return 0;
 	}
 
@@ -491,6 +494,7 @@ int32_t focus_last(const Arg *arg) {
 		client_focus(tc, 1);
 		target = get_tags_first_tag(tc->tags);
 		client_switch_view(&(Arg){.ui = target}, true);
+		focus_hold_set(tc);
 	}
 	return 0;
 }
@@ -536,8 +540,10 @@ int32_t focus_monitor(const Arg *arg) {
 		mango_seat_pointer_notify_clear_focus(server.seat);
 		mango_seat_keyboard_notify_clear_focus(server.seat);
 		client_focus(NULL, 0);
-	} else
+	} else {
 		client_focus(c, 1);
+		focus_hold_set(c);
+	}
 
 	return 0;
 }
@@ -560,6 +566,7 @@ int32_t focus_stack(const Arg *arg) {
 	client_focus(tc, 1);
 	if (config.warpcursor)
 		pointer_warp_to_client(tc);
+	focus_hold_set(tc);
 	return 0;
 }
 
@@ -2354,6 +2361,7 @@ int32_t zoom(const Arg *arg) {
 
 	client_focus(sel, 1);
 	arrange(server.selected_monitor, false, false);
+	focus_hold_set(sel);
 	return 0;
 }
 
