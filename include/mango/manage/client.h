@@ -254,6 +254,8 @@ struct Client {
 	int32_t trad_zone;
 	struct wlr_box trad_float_geom;
 	bool trad_floated;
+	/* Window rule no_auto_fill: never moved into free space by T5's fill. */
+	int32_t no_auto_fill;
 	/* Pushed out of a zone with nowhere to go: minimized instead of floated,
 	 * with the zone remembered so it can return when the zone frees.
 	 * TRAD_MAX means it was pushed out of the maximized state. */

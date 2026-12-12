@@ -9,7 +9,11 @@
 /* Drop zones of the `traditional` layout, tracked per window (and thus per
  * monitor and tag). TRAD_MAX is never stored on a window: maximizing uses
  * Mango's own ismaximizescreen state, so un-maximize, the window menu's
- * Restore and foreign-toplevel keep working. */
+ * Restore and foreign-toplevel keep working. TRAD_FILL is never stored in
+ * trad_zone either: it is the push zone of a maximized window that the fill
+ * after a drop (T5) had no room for. It comes back into the largest free
+ * piece, or maximized when nothing is snapped, or maximized when restored
+ * by hand. */
 enum {
 	TRAD_NONE = 0,
 	TRAD_LEFT,
@@ -19,6 +23,7 @@ enum {
 	TRAD_BL,
 	TRAD_BR,
 	TRAD_MAX,
+	TRAD_FILL,
 };
 
 /* Split lines that can be resized by dragging the line between snapped
@@ -58,7 +63,8 @@ bool traditional_toggle_floating(Client *c);
 /* Restoring a minimized window (dock, foreign-toplevel, overview pick): a
  * window pushed out of a zone, or a snapped window minimized by hand, comes
  * back into `zone` on the `traditional` view of `tag` using the same drop
- * rules. TRAD_MAX means it must come back maximized. */
+ * rules. TRAD_MAX (and TRAD_FILL, a window the fill had no room for) means it
+ * must come back maximized. */
 void traditional_after_restore(Client *c, int32_t zone, uint32_t tag);
 /* Live drop preview, owned by the monitor. */
 void traditional_show_preview(Monitor *m, int32_t zone);
