@@ -386,6 +386,8 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 		config->traditional_snap_edge = atoi(value);
 	} else if (strcmp(key, "traditional_corner_size") == 0) {
 		config->traditional_corner_size = atoi(value);
+	} else if (strcmp(key, "traditional_auto_fill") == 0) {
+		config->traditional_auto_fill = atoi(value);
 	} else if (strcmp(key, "float_full_to_top") == 0) {
 		config->float_full_to_top = atoi(value);
 	} else if (strcmp(key, "drag_tile_to_tile") == 0) {
@@ -1632,6 +1634,7 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 		rule->ignore_maximize = -1;
 		rule->ignore_minimize = -1;
 		rule->no_size_hint = -1;
+		rule->no_auto_fill = -1;
 		rule->idleinhibit_when_focus = -1;
 		rule->vrr_only_fullscreen = -1;
 		rule->force_render = -1;
@@ -1753,6 +1756,8 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 					rule->ignore_minimize = atoi(val);
 				} else if (strcmp(key, "no_size_hint") == 0) {
 					rule->no_size_hint = atoi(val);
+				} else if (strcmp(key, "no_auto_fill") == 0) {
+					rule->no_auto_fill = atoi(val);
 				} else if (strcmp(key, "idle_inhibit_when_focus") == 0) {
 					rule->idleinhibit_when_focus = atoi(val);
 				} else if (strcmp(key, "vrr_only_fullscreen") == 0) {
@@ -2682,6 +2687,7 @@ void set_value_default() {
 	config.enable_floating_snap = 0;
 	config.traditional_snap_edge = 24;
 	config.traditional_corner_size = 80;
+	config.traditional_auto_fill = 1;
 	config.float_full_to_top = 0;
 	config.swipe_min_threshold = 1;
 	config.gesture_live = 1;
@@ -3079,6 +3085,8 @@ void override_config(void) {
 		CLAMP_INT(config.traditional_snap_edge, 1, 200);
 	config.traditional_corner_size =
 		CLAMP_INT(config.traditional_corner_size, 1, 500);
+	config.traditional_auto_fill =
+		CLAMP_INT(config.traditional_auto_fill, 0, 1);
 	config.float_full_to_top = CLAMP_INT(config.float_full_to_top, 0, 1);
 	config.snap_distance = CLAMP_INT(config.snap_distance, 0, 99999);
 	config.cursor_size = CLAMP_INT(config.cursor_size, 4, 512);

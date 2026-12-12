@@ -181,6 +181,7 @@ typedef struct {
 	int32_t ignore_maximize;
 	int32_t ignore_minimize;
 	int32_t no_size_hint;
+	int32_t no_auto_fill;
 	int32_t idleinhibit_when_focus;
 	int32_t vrr_only_fullscreen;
 	int32_t force_render;
@@ -419,6 +420,7 @@ typedef struct {
 	int32_t enable_floating_snap;
 	int32_t traditional_snap_edge;
 	int32_t traditional_corner_size;
+	int32_t traditional_auto_fill;
 	int32_t float_full_to_top;
 	int32_t drag_tile_to_tile;
 	uint32_t swipe_min_threshold;

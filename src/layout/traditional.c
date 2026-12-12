@@ -485,6 +485,183 @@ static bool traditional_apply_drop(Client *c, int32_t zone, uint32_t tag) {
 	return pushed;
 }
 
+/* ------------------------------------------------------------------ */
+/* Filling the free space after a drop (T5)                            */
+/* ------------------------------------------------------------------ */
+
+/* A window that moves into the space a drop left free: visible on this
+ * monitor and tag, not the dropped window, not snapped, not fullscreen, not
+ * a dialog or other float-type window, not on every tag, not a scratchpad
+ * or overlay window, and not marked no_auto_fill. Maximized windows count. */
+static bool trad_fill_candidate(Client *f, Client *dropped, Monitor *m,
+								uint32_t tag) {
+	if (!f || f == dropped || f->mon != m || f->iskilling || f->isminimized)
+		return false;
+	if (!client_surface(f)->mapped || !(f->tags & tag) || f->isglobal ||
+		f->is_in_scratchpad || f->isoverlay)
+		return false;
+	if (f->trad_zone != TRAD_NONE || f->isfullscreen || !f->isfloating)
+		return false;
+	if (f == server.grab_client || f->drag_to_tile)
+		return false;
+	if (f->no_auto_fill > 0 || client_is_float_type(f) || client_get_parent(f))
+		return false;
+	/* Only a group's shown member is in server.clients; guard anyway. */
+	if (client_is_group_member(f) && client_group_active(f) != f)
+		return false;
+	return true;
+}
+
+/* The free space as pieces, largest first: a side whose two quadrants are
+ * both free is one half piece, a lone free quadrant is a quadrant piece.
+ * While there are fewer pieces than `want`, half pieces are split into their
+ * quadrants, left side first. Ties: left before right, top before bottom.
+ * `split` (may be NULL) reports which sides were split. Returns the count. */
+static int32_t trad_fill_pieces(Monitor *m, uint32_t tag, int32_t want,
+								int32_t out[4], bool split[2]) {
+	bool tl = traditional_zone_free(m, tag, TRAD_TL);
+	bool bl = traditional_zone_free(m, tag, TRAD_BL);
+	bool tr = traditional_zone_free(m, tag, TRAD_TR);
+	bool br = traditional_zone_free(m, tag, TRAD_BR);
+	bool half[2] = {tl && bl, tr && br};
+	int32_t count = (half[0] ? 1 : (tl + bl)) + (half[1] ? 1 : (tr + br));
+	int32_t n = 0;
+
+	if (split)
+		split[0] = split[1] = false;
+	for (int32_t s = 0; s < 2 && count < want; s++) {
+		if (half[s]) {
+			half[s] = false;
+			count++;
+			if (split)
+				split[s] = true;
+		}
+	}
+
+	if (half[0])
+		out[n++] = TRAD_LEFT;
+	if (half[1])
+		out[n++] = TRAD_RIGHT;
+	if (!half[0] && tl)
+		out[n++] = TRAD_TL;
+	if (!half[0] && bl)
+		out[n++] = TRAD_BL;
+	if (!half[1] && tr)
+		out[n++] = TRAD_TR;
+	if (!half[1] && br)
+		out[n++] = TRAD_BR;
+	return n;
+}
+
+/* Any window snapped on this monitor and tag. */
+static bool trad_view_has_snapped(Monitor *m, uint32_t tag) {
+	Client *c = NULL;
+	wl_list_for_each(c, &server.clients, link) {
+		if (traditional_zone_visible(c, m, tag) && c->trad_zone != TRAD_NONE)
+			return true;
+	}
+	return false;
+}
+
+/* After a user drop of `c` into a half or a quadrant: the other unsnapped
+ * windows of the view move into the free space. The maximized one goes
+ * first, then the others most recently focused first. A maximized window
+ * with no piece left is pushed out (minimized) and comes back when space
+ * frees (TRAD_FILL). Returns true when any window moved; `pushed` is set
+ * when one was pushed out. */
+static bool traditional_fill_free_space(Client *c, Monitor *m, uint32_t tag,
+										bool *pushed) {
+	Client *f = NULL;
+	int32_t cap = 0, n = 0, i;
+
+	wl_list_for_each(f, &server.clients, link) {
+		if (trad_fill_candidate(f, c, m, tag))
+			cap++;
+	}
+	if (!cap)
+		return false;
+
+	Client **fill = calloc((size_t)cap, sizeof(*fill));
+	if (!fill)
+		return false;
+	/* Maximized first, then the rest in focus-stack order. */
+	for (int32_t pass = 0; pass < 2; pass++) {
+		wl_list_for_each(f, &server.focus_stack, flink) {
+			if (n >= cap)
+				break;
+			if (!trad_fill_candidate(f, c, m, tag))
+				continue;
+			if ((pass == 0) != (f->ismaximizescreen != 0))
+				continue;
+			fill[n++] = f;
+		}
+	}
+
+	int32_t zones[4];
+	bool split[2];
+	int32_t p = trad_fill_pieces(m, tag, n, zones, split);
+	int32_t take = n < p ? n : p;
+	int32_t zone_of[4] = {TRAD_NONE, TRAD_NONE, TRAD_NONE, TRAD_NONE};
+	for (i = 0; i < take; i++)
+		zone_of[i] = zones[i];
+
+	/* A half split for two fillers: the higher one takes the top quadrant;
+	 * a maximized filler counts as the higher one. */
+	for (int32_t s = 0; s < 2; s++) {
+		int32_t qt = s == 0 ? TRAD_TL : TRAD_TR;
+		int32_t qb = s == 0 ? TRAD_BL : TRAD_BR;
+		int32_t it = -1, ib = -1;
+		if (!split[s])
+			continue;
+		for (i = 0; i < take; i++) {
+			if (zone_of[i] == qt)
+				it = i;
+			else if (zone_of[i] == qb)
+				ib = i;
+		}
+		if (it < 0 || ib < 0)
+			continue;
+		Client *a = fill[it], *b = fill[ib];
+		bool swap;
+		if (!!a->ismaximizescreen != !!b->ismaximizescreen)
+			swap = b->ismaximizescreen;
+		else
+			swap = b->geom.y + b->geom.height / 2 <
+				   a->geom.y + a->geom.height / 2;
+		if (swap) {
+			zone_of[it] = qb;
+			zone_of[ib] = qt;
+		}
+	}
+
+	bool changed = false;
+	for (i = 0; i < n; i++) {
+		f = fill[i];
+		if (i < take) {
+			/* Straight from maximized into the zone: un-maximize with
+			 * Mango's own state, then the arrange below resizes it into the
+			 * zone in the same frame, so the move animates from the
+			 * maximized box with no stop at the floating size. The floating
+			 * size kept for a later unsnap is the pre-maximize one. */
+			if (f->ismaximizescreen)
+				client_set_maximize_screen(f, 0, false);
+			traditional_snap_to(f, zone_of[i]);
+			changed = true;
+		} else if (f->ismaximizescreen && p == 0) {
+			/* No room: minimize it; it comes back when space frees. */
+			client_set_maximize_screen(f, 0, false);
+			if (f->float_geom.width > 0 && f->float_geom.height > 0)
+				f->trad_float_geom = f->float_geom;
+			traditional_push_out(f, m, tag, TRAD_FILL);
+			*pushed = true;
+			changed = true;
+		}
+		/* Everything else stays where it is. */
+	}
+	free(fill);
+	return changed;
+}
+
 void traditional_handle_drop(Client *c) {
 	Monitor *m = c ? c->mon : NULL;
 	if (!m || c->iskilling || !client_surface(c)->mapped) {
@@ -503,9 +680,18 @@ void traditional_handle_drop(Client *c) {
 		return;
 	}
 
-	bool pushed = traditional_apply_drop(c, zone, m->tagset[m->seltags] &
-													 TAGMASK);
+	uint32_t tag = m->tagset[m->seltags] & TAGMASK;
+	bool pushed = traditional_apply_drop(c, zone, tag);
+	/* This arrange also brings back pushed-out windows whose zone the drop
+	 * freed (traditional_restore_pushed), so the fill below only takes what
+	 * they left. */
 	arrange(m, false, false);
+	if (config.traditional_auto_fill && zone != TRAD_MAX &&
+		c->trad_zone == zone && !c->isminimized && c->mon == m &&
+		traditional_is_active(m)) {
+		if (traditional_fill_free_space(c, m, tag, &pushed))
+			arrange(m, false, false);
+	}
 	/* Pushing an occupant out minimizes it, which moves focus; keep it on
 	 * the window that was just dropped, as a plain drop does. */
 	if (pushed && !c->isminimized && VISIBLEON(c, m))
@@ -522,7 +708,9 @@ void traditional_after_restore(Client *c, int32_t zone, uint32_t tag) {
 	if (!m || zone == TRAD_NONE || !trad_view)
 		return;
 
-	if (zone == TRAD_MAX) {
+	/* TRAD_FILL here is a hand restore (the automatic return turns it into
+	 * a real zone or TRAD_MAX first): back maximized, as it was. */
+	if (zone == TRAD_MAX || zone == TRAD_FILL) {
 		Client *prev = traditional_maximized_client(m, tag, c);
 		if (prev) {
 			if (prev->ismaximizescreen)
@@ -804,6 +992,14 @@ static void traditional_restore_pushed(Monitor *m) {
 			if (c->trad_push_zone == TRAD_MAX) {
 				if (traditional_maximized_client(m, c->trad_push_tag, c))
 					continue;
+			} else if (c->trad_push_zone == TRAD_FILL) {
+				/* A maximized window the fill had no room for: back as soon
+				 * as any piece is free, unless another window is maximized
+				 * on that view now. */
+				int32_t z[4];
+				if (traditional_maximized_client(m, c->trad_push_tag, c) ||
+					trad_fill_pieces(m, c->trad_push_tag, 1, z, NULL) == 0)
+					continue;
 			} else if (!traditional_zone_free(m, c->trad_push_tag,
 											 c->trad_push_zone)) {
 				continue;
@@ -813,6 +1009,16 @@ static void traditional_restore_pushed(Monitor *m) {
 		}
 		if (!best)
 			break;
+		/* A TRAD_FILL window comes back un-maximized into the largest free
+		 * piece, or maximized when nothing is snapped on its view any more. */
+		if (best->trad_push_zone == TRAD_FILL) {
+			int32_t z[4];
+			best->trad_push_zone =
+				trad_view_has_snapped(m, best->trad_push_tag) &&
+						trad_fill_pieces(m, best->trad_push_tag, 1, z, NULL) > 0
+					? z[0]
+					: TRAD_MAX;
+		}
 		/* It does not take focus unless nothing else on its view has it. */
 		bool focus = (now & best->trad_push_tag) != 0 &&
 					 (!m->sel || m->sel->isminimized || !VISIBLEON(m->sel, m));
