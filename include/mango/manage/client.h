@@ -259,6 +259,12 @@ struct Client {
 	bool trad_floated;
 	/* Window rule no_auto_fill: never moved into free space by T5's fill. */
 	int32_t no_auto_fill;
+	/* Squeezed into less space than it had (a half shrunk to a quadrant by a
+	 * drop on its side, a quadrant the fill gave it, a maximized window the
+	 * fill shrank): the half to grow back to, or TRAD_MAX to re-maximize,
+	 * once that space is free again. Cleared when the window is moved by
+	 * hand. */
+	int32_t trad_grow_zone;
 	/* Pushed out of a zone with nowhere to go: minimized instead of floated,
 	 * with the zone remembered so it can return when the zone frees.
 	 * TRAD_MAX means it was pushed out of the maximized state. */
