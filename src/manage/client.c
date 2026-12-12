@@ -3505,20 +3505,30 @@ void client_active(Client *c) {
 	focus_hold_set(c);
 }
 
-/* Activating a window (dock/taskbar, foreign-toplevel) un-maximizes and
- * un-fullscreens any other window shown on the same tag, so the picked
- * window is not left hidden behind it. */
+/* Activating a window (dock/taskbar, foreign-toplevel) un-fullscreens any
+ * other window shown on the same tag, so the picked window is not left hidden
+ * behind it. A maximized window is un-maximized only when it would still hide
+ * the picked one: it sits in a higher scene layer (a tiling layout's
+ * LyrMaximize over LyrTile) and the picked window doesn't already have focus.
+ * In the same layer (traditional, where every window floats) the focus lift
+ * is enough, and maximize changes only through layout actions. */
 void clear_other_fullscreen_on_tag(Client *c) {
 	Client *fc = NULL;
 
 	if (!c || !c->mon || c->mon->isoverview)
 		return;
 
+	bool already_focused =
+		server.selected_monitor && server.selected_monitor->sel == c;
+
 	wl_list_for_each(fc, &server.clients, link) {
 		if (fc == c || fc->iskilling || fc->mon != c->mon ||
 			!VISIBLEON(fc, c->mon))
 			continue;
-		if (fc->isfullscreen || fc->ismaximizescreen)
+		if (fc->isfullscreen)
+			clear_fullscreen_flag(fc);
+		else if (fc->ismaximizescreen && !already_focused &&
+				 client_target_layer(fc) > client_target_layer(c))
 			clear_fullscreen_flag(fc);
 	}
 }
