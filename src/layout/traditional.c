@@ -253,15 +253,22 @@ void traditional_zone_geometry(Monitor *m, uint32_t tag, int32_t zone,
 
 /* A window starts floating in `zone`. Its pre-snap floating geometry is
  * remembered so it can go back when it floats again. */
+static void trad_forget_covered(Client *c, int32_t zone);
+
 static void traditional_snap_to(Client *c, int32_t zone) {
 	if (c->trad_zone == TRAD_NONE &&
 		c->float_geom.width > 0 && c->float_geom.height > 0)
 		c->trad_float_geom = c->float_geom;
 	c->trad_zone = zone;
+	/* Callers that squeeze a window set its grow-back target afterwards. */
+	c->trad_grow_zone = TRAD_NONE;
+	trad_forget_covered(c, zone);
+}
 
-	/* A maximized or fullscreen window that remembers this space loses that
-	 * claim: when it is restored it floats at its own size instead of landing
-	 * on top of this window. */
+/* A maximized or fullscreen window that remembers the space `c` now takes
+ * loses that claim: when it is restored it floats at its own size instead of
+ * landing on top of `c`. */
+static void trad_forget_covered(Client *c, int32_t zone) {
 	uint32_t mask = traditional_zone_mask(zone);
 	Client *o = NULL;
 	wl_list_for_each(o, &server.clients, link) {
@@ -283,6 +290,7 @@ static void traditional_snap_to(Client *c, int32_t zone) {
 /* Back to the saved pre-snap floating geometry, clamped onto the monitor. */
 static void traditional_float_window(Client *c) {
 	c->trad_zone = TRAD_NONE;
+	c->trad_grow_zone = TRAD_NONE;
 	struct wlr_box box = c->trad_float_geom;
 	if (box.width <= 0 || box.height <= 0)
 		box = c->float_geom;
@@ -357,6 +365,7 @@ void traditional_drag_unsnap(Client *c, double x, double y) {
 	fy = fmax(0.0, fmin(1.0, fy));
 
 	c->trad_zone = TRAD_NONE;
+	c->trad_grow_zone = TRAD_NONE;
 	box.x = (int32_t)round(x) - (int32_t)(fx * box.width);
 	box.y = (int32_t)round(y) - (int32_t)(fy * box.height);
 	traditional_clamp_to_monitor(m, &box);
@@ -402,6 +411,7 @@ static void traditional_push_out(Client *c, Monitor *m, uint32_t tag,
 	c->trad_push_mon = m;
 	c->trad_push_seq = ++next_seq;
 	c->trad_zone = TRAD_NONE;
+	c->trad_grow_zone = TRAD_NONE;
 	set_minimized(c);
 }
 
@@ -505,8 +515,15 @@ static bool traditional_apply_drop(Client *c, int32_t zone, uint32_t tag) {
 			int32_t oq = left_side ? (zone == TRAD_TL ? TRAD_BL : TRAD_TL)
 								   : (zone == TRAD_TR ? TRAD_BR : TRAD_TR);
 			Client *halfw = traditional_zone_client(m, tag, half, c);
-			if (halfw)
+			if (halfw) {
+				/* Squeezed: it grows back into the half once this side's
+				 * other quadrant frees (or re-maximizes, if it was a
+				 * maximized window the fill had shrunk). */
+				int32_t grow = halfw->trad_grow_zone == TRAD_MAX ? TRAD_MAX
+																 : half;
 				traditional_snap_to(halfw, oq);
+				halfw->trad_grow_zone = grow;
+			}
 		}
 	}
 	return pushed;
@@ -674,13 +691,21 @@ static bool traditional_fill_free_space(Client *c, Monitor *m, uint32_t tag,
 			 * zone in the same frame, so the move animates from the
 			 * maximized box with no stop at the floating size. The floating
 			 * size kept for a later unsnap is the pre-maximize one. */
-			if (f->ismaximizescreen)
+			bool was_max = f->ismaximizescreen;
+			if (was_max)
 				client_set_maximize_screen(f, 0, false);
 			if (!f->isfloating) {
 				f->trad_floated = true;
 				client_set_floating(f, 1, false);
 			}
 			traditional_snap_to(f, zone_of[i]);
+			/* Shrunk to make room: it grows back when the space frees. */
+			if (was_max)
+				f->trad_grow_zone = TRAD_MAX;
+			else if (zone_of[i] == TRAD_TL || zone_of[i] == TRAD_BL)
+				f->trad_grow_zone = TRAD_LEFT;
+			else if (zone_of[i] == TRAD_TR || zone_of[i] == TRAD_BR)
+				f->trad_grow_zone = TRAD_RIGHT;
 			changed = true;
 		} else if (f->ismaximizescreen && p == 0) {
 			/* No room: minimize it; it comes back when space frees. */
@@ -707,6 +732,8 @@ void traditional_handle_drop(Client *c) {
 		return;
 	}
 	int32_t zone = traditional_zone_at(m, server.cursor->x, server.cursor->y);
+	/* Placed by hand: it no longer grows back anywhere. */
+	c->trad_grow_zone = TRAD_NONE;
 
 	if (zone == TRAD_NONE) {
 		/* Outside any zone: the ordinary edge-magnet snap applies. Arrange
@@ -745,6 +772,7 @@ void traditional_after_restore(Client *c, int32_t zone, uint32_t tag) {
 					 m->pertag->ltidxs[idx]->id == TRADITIONAL;
 	if (!m || zone == TRAD_NONE || !trad_view)
 		return;
+	c->trad_grow_zone = TRAD_NONE;
 
 	/* TRAD_FILL here is a hand restore (the automatic return turns it into
 	 * a real zone or TRAD_MAX first): back maximized, as it was. */
@@ -1049,6 +1077,7 @@ static void traditional_restore_pushed(Monitor *m) {
 			break;
 		/* A TRAD_FILL window comes back un-maximized into the largest free
 		 * piece, or maximized when nothing is snapped on its view any more. */
+		bool regrow = false;
 		if (best->trad_push_zone == TRAD_FILL) {
 			int32_t z[4];
 			best->trad_push_zone =
@@ -1056,11 +1085,16 @@ static void traditional_restore_pushed(Monitor *m) {
 						trad_fill_pieces(m, best->trad_push_tag, 1, z, NULL) > 0
 					? z[0]
 					: TRAD_MAX;
+			regrow = best->trad_push_zone != TRAD_MAX;
 		}
 		/* It does not take focus unless nothing else on its view has it. */
 		bool focus = (now & best->trad_push_tag) != 0 &&
 					 (!m->sel || m->sel->isminimized || !VISIBLEON(m->sel, m));
 		restore_user_minimized_on(best, best->trad_push_tag, focus);
+		/* It was maximized before the fill had no room for it: once the
+		 * others are gone, it maximizes again. */
+		if (regrow && best->trad_zone != TRAD_NONE)
+			best->trad_grow_zone = TRAD_MAX;
 	}
 
 	traditional_pushed_checking = false;
@@ -1569,6 +1603,82 @@ static void trad_raise_stacking(TradSnap *snap) {
 /* Sync on layout changes                                              */
 /* ------------------------------------------------------------------ */
 
+/* Squeezed windows grow back once their space is free again, on the visible
+ * view of `m`: a quadrant whose side's other quadrant is free becomes the
+ * half; a window that was maximized before the fill shrank it maximizes
+ * again once nothing else is snapped or maximized on the view. Pushed-out
+ * windows have already had their turn. Not while a grab is alive: a window
+ * being dragged out of its zone would make its neighbour jump mid-drag.
+ * Part of traditional_auto_fill: off, nothing grows back. */
+static void traditional_grow_back(Monitor *m) {
+	if (!m || server.grab_client || !config.traditional_auto_fill)
+		return;
+	uint32_t tag = m->tagset[m->seltags] & TAGMASK;
+	bool changed = true;
+
+	for (int32_t pass = 0; changed && pass < 8; pass++) {
+		changed = false;
+		Client *c = NULL;
+		wl_list_for_each(c, &server.clients, link) {
+			if (c->trad_grow_zone == TRAD_NONE ||
+				!traditional_zone_visible(c, m, tag) || c->isglobal ||
+				!VISIBLEON(c, m) || !traditional_holds_zone(c))
+				continue;
+
+			if (c->trad_grow_zone == TRAD_MAX) {
+				bool alone = !traditional_maximized_client(m, tag, c);
+				Client *o = NULL;
+				wl_list_for_each(o, &server.clients, link) {
+					if (o != c && traditional_zone_visible(o, m, tag) &&
+						traditional_holds_zone(o)) {
+						alone = false;
+						break;
+					}
+				}
+				if (alone) {
+					/* Back to how it was: maximized, with its own floating
+					 * size for a later un-maximize. */
+					c->trad_zone = TRAD_NONE;
+					c->trad_grow_zone = TRAD_NONE;
+					if (c->trad_float_geom.width > 0 &&
+						c->trad_float_geom.height > 0) {
+						struct wlr_box box = c->trad_float_geom;
+						traditional_clamp_to_monitor(m, &box);
+						c->float_geom = box;
+					}
+					client_set_maximize_screen(c, 1, false);
+					changed = true;
+					continue;
+				}
+			}
+
+			int32_t z = c->trad_zone;
+			bool left = z == TRAD_TL || z == TRAD_BL;
+			bool right = z == TRAD_TR || z == TRAD_BR;
+			if (!left && !right) {
+				/* Already a half: a half target is reached. */
+				if (c->trad_grow_zone != TRAD_MAX)
+					c->trad_grow_zone = TRAD_NONE;
+				continue;
+			}
+			int32_t half = left ? TRAD_LEFT : TRAD_RIGHT;
+			if (c->trad_grow_zone != TRAD_MAX && c->trad_grow_zone != half)
+				continue;
+			int32_t other = z == TRAD_TL   ? TRAD_BL
+							: z == TRAD_BL ? TRAD_TL
+							: z == TRAD_TR ? TRAD_BR
+										   : TRAD_TR;
+			if (!traditional_zone_free(m, tag, other))
+				continue;
+			c->trad_zone = half;
+			if (c->trad_grow_zone != TRAD_MAX)
+				c->trad_grow_zone = TRAD_NONE;
+			trad_forget_covered(c, half);
+			changed = true;
+		}
+	}
+}
+
 void traditional_sync_view(Monitor *m) {
 	static int32_t syncing;
 	Client *c = NULL;
@@ -1648,6 +1758,7 @@ void traditional_sync_view(Monitor *m) {
 				continue;
 			c->trad_floated = false;
 			c->trad_zone = TRAD_NONE;
+			c->trad_grow_zone = TRAD_NONE;
 			if (c->isfloating) {
 				syncing++;
 				client_set_floating(c, 0, false);
@@ -1665,6 +1776,8 @@ void traditional_sync_view(Monitor *m) {
 	 * arrange this can trigger does not re-enter the whole pass. */
 	syncing++;
 	traditional_restore_pushed(m);
+	if (layout == TRADITIONAL)
+		traditional_grow_back(m);
 	syncing--;
 
 	/* After the rest of the pass has settled (a restore can focus and lift
