@@ -149,6 +149,16 @@ struct MangoServer {
 	int32_t drag_begin_cursor_x, drag_begin_cursor_y; /* client-relative */
 	bool start_drag_window;
 
+	/* Focus hold (local F1): after a deliberate focus change (a new window,
+	 * an activation, a keyboard switch that leaves the pointer where it is)
+	 * the client the pointer was over then can't take focus by pointer
+	 * motion alone. Ends when the pointer is over anything else, on any other
+	 * focus change, on a button press, or when either client goes away. */
+	bool focus_hold_active;
+	bool focus_hold_under_known;
+	Client *focus_hold;
+	Client *focus_hold_under;
+
 	bool group_bar_drag_pending;
 	Client *group_bar_drag_client;
 	double group_bar_drag_x, group_bar_drag_y;
