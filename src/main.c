@@ -28,6 +28,7 @@
 #include "mango/manage/misc.h"
 #include "mango/manage/monitor.h"
 #include "wlr/util/box.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
 #include <libinput.h>
@@ -42,6 +43,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -963,6 +966,20 @@ void setup(void) {
 	config_error_nag_init();
 }
 
+/* A capability wrapper (NixOS security.wrappers, cap_sys_nice+ep) starts
+ * Mango with CAP_SYS_NICE in its ambient set, so that it survives the exec.
+ * amdgpu needs it for the renderer's high-priority GPU context. Ambient
+ * capabilities are also inherited by every child, though: Xwayland, the
+ * shell, exec-once lines and every app a key binding starts. Clear the
+ * ambient set before anything is spawned. Mango keeps CAP_SYS_NICE in its own
+ * permitted and effective sets, so the renderer, created later in setup(),
+ * still gets the high priority; only children lose it. */
+static void drop_ambient_capabilities(void) {
+	if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0)
+		fprintf(stderr, "mango: cannot clear the ambient capabilities: %s\n",
+				strerror(errno));
+}
+
 int32_t main(int32_t argc, char *argv[]) {
 	char *startup_cmd = NULL;
 	int32_t c;
@@ -1006,6 +1023,7 @@ int32_t main(int32_t argc, char *argv[]) {
 		die("XDG_RUNTIME_DIR must be set");
 	skip_session_env = getenv("MANGO_NO_SESSION") || getenv("WAYLAND_DISPLAY") ||
 					   getenv("WAYLAND_SOCKET") || getenv("DISPLAY");
+	drop_ambient_capabilities();
 	setup();
 	run(startup_cmd, readiness_fd);
 	cleanup();
