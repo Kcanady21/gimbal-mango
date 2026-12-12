@@ -64,6 +64,14 @@ static bool traditional_zone_visible(Client *c, Monitor *m, uint32_t tag) {
 		   ((c->tags & tag) || c->isglobal);
 }
 
+/* A window that holds its zone: snapped and on screen as snapped. A maximized
+ * or fullscreen window only remembers the zone it goes back to when restored;
+ * it covers the screen, so its zone doesn't count as taken. */
+static bool traditional_holds_zone(Client *c) {
+	return c->trad_zone != TRAD_NONE && !c->ismaximizescreen &&
+		   !c->isfullscreen;
+}
+
 /* The window occupying `zone` on this monitor and tag (at most one),
  * ignoring `except` (the window being dropped). */
 static Client *traditional_zone_client(Monitor *m, uint32_t tag, int32_t zone,
@@ -71,7 +79,7 @@ static Client *traditional_zone_client(Monitor *m, uint32_t tag, int32_t zone,
 	Client *c = NULL;
 	wl_list_for_each(c, &server.clients, link) {
 		if (c != except && traditional_zone_visible(c, m, tag) &&
-			c->trad_zone == zone)
+			traditional_holds_zone(c) && c->trad_zone == zone)
 			return c;
 	}
 	return NULL;
@@ -82,8 +90,7 @@ static bool traditional_zone_free(Monitor *m, uint32_t tag, int32_t zone) {
 	uint32_t mask = traditional_zone_mask(zone);
 	Client *c = NULL;
 	wl_list_for_each(c, &server.clients, link) {
-		if (!traditional_zone_visible(c, m, tag) ||
-			c->trad_zone == TRAD_NONE)
+		if (!traditional_zone_visible(c, m, tag) || !traditional_holds_zone(c))
 			continue;
 		if (traditional_zone_mask(c->trad_zone) & mask)
 			return false;
@@ -95,7 +102,7 @@ static bool traditional_zone_free(Monitor *m, uint32_t tag, int32_t zone) {
 static bool traditional_side_empty(Monitor *m, uint32_t tag, int32_t side) {
 	Client *c = NULL;
 	wl_list_for_each(c, &server.clients, link) {
-		if (!traditional_zone_visible(c, m, tag) || c->trad_zone == TRAD_NONE)
+		if (!traditional_zone_visible(c, m, tag) || !traditional_holds_zone(c))
 			continue;
 		if (side == TRAD_LEFT
 				? (traditional_zone_mask(c->trad_zone) &
@@ -251,6 +258,26 @@ static void traditional_snap_to(Client *c, int32_t zone) {
 		c->float_geom.width > 0 && c->float_geom.height > 0)
 		c->trad_float_geom = c->float_geom;
 	c->trad_zone = zone;
+
+	/* A maximized or fullscreen window that remembers this space loses that
+	 * claim: when it is restored it floats at its own size instead of landing
+	 * on top of this window. */
+	uint32_t mask = traditional_zone_mask(zone);
+	Client *o = NULL;
+	wl_list_for_each(o, &server.clients, link) {
+		if (o == c || o->mon != c->mon || o->iskilling || o->isminimized ||
+			!(o->tags & c->tags) || o->trad_zone == TRAD_NONE ||
+			traditional_holds_zone(o))
+			continue;
+		if (!(traditional_zone_mask(o->trad_zone) & mask))
+			continue;
+		o->trad_zone = TRAD_NONE;
+		if (o->trad_float_geom.width > 0 && o->trad_float_geom.height > 0) {
+			struct wlr_box box = o->trad_float_geom;
+			traditional_clamp_to_monitor(o->mon, &box);
+			o->float_geom = box;
+		}
+	}
 }
 
 /* Back to the saved pre-snap floating geometry, clamped onto the monitor. */
@@ -500,7 +527,11 @@ static bool trad_fill_candidate(Client *f, Client *dropped, Monitor *m,
 	if (!client_surface(f)->mapped || !(f->tags & tag) || f->isglobal ||
 		f->is_in_scratchpad || f->isoverlay)
 		return false;
-	if (f->trad_zone != TRAD_NONE || f->isfullscreen || !f->isfloating)
+	if (f->isfullscreen)
+		return false;
+	/* A maximized window may remember the zone it was snapped to before it
+	 * was maximized; it still covers the screen, so it fills. */
+	if (!f->ismaximizescreen && (f->trad_zone != TRAD_NONE || !f->isfloating))
 		return false;
 	if (f == server.grab_client || f->drag_to_tile)
 		return false;
@@ -557,7 +588,7 @@ static int32_t trad_fill_pieces(Monitor *m, uint32_t tag, int32_t want,
 static bool trad_view_has_snapped(Monitor *m, uint32_t tag) {
 	Client *c = NULL;
 	wl_list_for_each(c, &server.clients, link) {
-		if (traditional_zone_visible(c, m, tag) && c->trad_zone != TRAD_NONE)
+		if (traditional_zone_visible(c, m, tag) && traditional_holds_zone(c))
 			return true;
 	}
 	return false;
@@ -645,12 +676,19 @@ static bool traditional_fill_free_space(Client *c, Monitor *m, uint32_t tag,
 			 * size kept for a later unsnap is the pre-maximize one. */
 			if (f->ismaximizescreen)
 				client_set_maximize_screen(f, 0, false);
+			if (!f->isfloating) {
+				f->trad_floated = true;
+				client_set_floating(f, 1, false);
+			}
 			traditional_snap_to(f, zone_of[i]);
 			changed = true;
 		} else if (f->ismaximizescreen && p == 0) {
 			/* No room: minimize it; it comes back when space frees. */
 			client_set_maximize_screen(f, 0, false);
-			if (f->float_geom.width > 0 && f->float_geom.height > 0)
+			/* Its size for later: the floating size from before it was
+			 * snapped, or from before it was maximized. */
+			if (f->trad_zone == TRAD_NONE && f->float_geom.width > 0 &&
+				f->float_geom.height > 0)
 				f->trad_float_geom = f->float_geom;
 			traditional_push_out(f, m, tag, TRAD_FILL);
 			*pushed = true;
@@ -1580,14 +1618,14 @@ void traditional_sync_view(Monitor *m) {
 		 * (moved-in windows whose zone is taken here float instead). */
 		wl_list_for_each(c, &server.clients, link) {
 			if (c->mon != m || c->iskilling || c->isminimized ||
-				!VISIBLEON(c, m) || c->trad_zone == TRAD_NONE)
+				!VISIBLEON(c, m) || !traditional_holds_zone(c))
 				continue;
 			uint32_t mask = traditional_zone_mask(c->trad_zone);
 			Client *o = NULL;
 			wl_list_for_each(o, &server.clients, link) {
 				if (o == c || o->mon != m || o->iskilling ||
 					o->isminimized || !VISIBLEON(o, m) ||
-					o->trad_zone == TRAD_NONE)
+					!traditional_holds_zone(o))
 					continue;
 				if (traditional_zone_mask(o->trad_zone) & mask) {
 					traditional_float_window(c);
