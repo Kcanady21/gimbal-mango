@@ -1606,6 +1606,7 @@ void reset_fixed_rule_properties(Client *c) {
 	c->ignore_maximize = 1;
 	c->ignore_minimize = 1;
 	c->no_size_hint = 0;
+	c->no_auto_fill = 0;
 	c->idleinhibit_when_focus = 0;
 	c->vrr_only_fullscreen = 0;
 	c->force_render = 0;
@@ -1642,6 +1643,7 @@ void apply_fixed_rule_properties(Client *c, const ConfigWinRule *r) {
 	APPLY_INT_PROP(c, r, ignore_maximize);
 	APPLY_INT_PROP(c, r, ignore_minimize);
 	APPLY_INT_PROP(c, r, no_size_hint);
+	APPLY_INT_PROP(c, r, no_auto_fill);
 	APPLY_INT_PROP(c, r, idleinhibit_when_focus);
 	APPLY_INT_PROP(c, r, vrr_only_fullscreen);
 	APPLY_INT_PROP(c, r, force_render);
@@ -2316,6 +2318,7 @@ void init_client_properties(Client *c) {
 	c->no_force_center = 0;
 	c->no_border = 0;
 	c->no_size_hint = 0;
+	c->no_auto_fill = 0;
 	c->no_radius = 0;
 	c->no_shadow = 0;
 	c->ignore_maximize = 1;
