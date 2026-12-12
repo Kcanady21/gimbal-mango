@@ -464,8 +464,12 @@ void handle_popup_destroy(struct wl_listener *listener, void *data) {
 	}
 	if (popup->client)
 		wl_list_remove(&popup->link);
+	/* Upstream #1520: give keyboard focus back to the selected client once a
+	 * popup grab ends. Focus only, no raise: any popup closing (a dock
+	 * tooltip, a menu) must not lift the window sloppy focus last picked over
+	 * the window the user brought up. */
 	if (server.selected_monitor && server.selected_monitor->sel)
-		client_focus(server.selected_monitor->sel, 1);
+		client_focus(server.selected_monitor->sel, 0);
 	free(popup);
 }
 
