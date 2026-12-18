@@ -1123,6 +1123,16 @@ static bool wsov_hidden_from_arrange(Monitor *m, Client *c) {
 		   !workspace_overview_is_closing_on(m);
 }
 
+/* Gimbal (focus hold r1): a window that gets focus un-maximizes another
+ * window only when that one would hide it. Upstream 0.19.17 clears every
+ * visible maximized window whenever a normal window has focus; fullscreen
+ * windows still leave as upstream does. */
+static bool arrange_keeps_maximized(Client *c, Client *sel) {
+	return !c->isfullscreen && !c->overview_isfullscreenbak &&
+		   c->ismaximizescreen &&
+		   client_target_layer(c) <= client_target_layer(sel);
+}
+
 void pre_calculate_before_arrange(Monitor *m, bool want_animation,
 								  bool from_view, bool only_calculate) {
 	Client *c = NULL;
@@ -1159,7 +1169,8 @@ void pre_calculate_before_arrange(Monitor *m, bool want_animation,
 			!m->sel->isoverlay &&
 			!(config.float_full_to_top && m->sel->isfloating) &&
 			!wsov_hidden_from_arrange(m, m->sel) && visible &&
-			ISFULLSCREEN(c) && !c->isoverlay) {
+			ISFULLSCREEN(c) && !c->isoverlay &&
+			!arrange_keeps_maximized(c, m->sel)) {
 			clear_fullscreen_and_maximize_screen_state(c);
 		}
 
