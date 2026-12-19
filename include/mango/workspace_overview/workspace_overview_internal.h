@@ -251,6 +251,11 @@ struct wsov_state {
 	/* Gimbal (O1): a parked group member picked in the overview; brought in
 	 * front of its group once the overview has closed. */
 	Client *close_group_member;
+	/* Gimbal (O2): with the overview open on every monitor, one monitor is
+	 * where the user acted; the others close quietly (no keyboard focus
+	 * change) back to the tags they showed when the overview opened. */
+	bool close_quiet;
+	uint32_t open_tagset;
 	bool close_focus_explicit;
 
 	bool pressed;
@@ -571,6 +576,7 @@ void wsov_hide_clients(bool hidden);
 void wsov_start_animation(bool closing, double target);
 void wsov_resume_open_animation(void);
 void wsov_close(uint32_t focus_tag, Client *focus_client);
+void wsov_close_other_monitors(Monitor *primary);
 void wsov_finish_client_geometry(Client *c);
 void wsov_finalize_close(uint32_t focus_tag);
 bool workspace_overview_is_active(void);
