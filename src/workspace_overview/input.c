@@ -82,10 +82,11 @@ void wsov_sloppy_focus_at(double x, double y) {
 
 	struct wsov_cell *cell = wsov_hit_cell_at(x, y);
 	struct wsov_item *item = wsov_item_at(cell, x, y);
-	if (!item || item->is_snapshot || !wsov_client_eligible(item->client))
+	/* Gimbal (O1): hovering any member of a split group focuses the group. */
+	Client *focus = wsov_item_focus_client(item);
+	if (!item || item->is_snapshot || !wsov_client_eligible(focus))
 		return;
 
-	Client *focus = item->client;
 	Client *previous = wsov.mon->sel;
 	bool scroller_overflow = wsov_item_scroller_overflow(cell, item);
 
@@ -176,7 +177,9 @@ wsov_handle_button_impl(const struct wlr_pointer_button_event *event) {
 		wsov.target_tag = cell ? cell->tag : 0;
 		wsov.drag_return_tag = wsov.target_tag;
 
-		Client *drag_client = item ? item->client : NULL;
+		/* Gimbal (O1): pressing any member of a split group drags the group
+		 * (its shown member), so the group stays together. */
+		Client *drag_client = wsov_item_focus_client(item);
 		bool has_drag_client = item != NULL;
 
 		wsov_refresh_target_selection();
@@ -213,7 +216,11 @@ wsov_handle_button_impl(const struct wlr_pointer_button_event *event) {
 			uint32_t tag = cell ? cell->tag : wsov.source_tag;
 			struct wsov_item *item =
 				wsov_item_at(cell, server.cursor->x, server.cursor->y);
-			Client *focus = item ? item->client : NULL;
+			Client *focus = wsov_item_focus_client(item);
+			/* Gimbal (O1): a parked member comes to the front of its group
+			 * once the overview has closed on its shown member. */
+			wsov.close_group_member =
+				wsov_item_is_parked_member(item) ? item->client : NULL;
 			wsov_close(tag, focus);
 		}
 		server.cursor_mode = CurNormal;

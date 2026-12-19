@@ -61,6 +61,15 @@ struct wsov_item {
 	double render_scale;
 	double render_scale_x;
 	double render_scale_y;
+	/*
+	 * Gimbal (O1): a group of tabbed windows is split into one slot per
+	 * member, side by side under its tabs. group_front is the member shown on
+	 * screen (NULL when the item isn't part of a split group); the other
+	 * members are parked and only appear in the overview.
+	 */
+	Client *group_front;
+	int group_index;
+	int group_count;
 };
 
 /*
@@ -239,6 +248,9 @@ struct wsov_state {
 	uint32_t retained_tags;
 	uint32_t close_tag;
 	Client *close_client;
+	/* Gimbal (O1): a parked group member picked in the overview; brought in
+	 * front of its group once the overview has closed. */
+	Client *close_group_member;
 	bool close_focus_explicit;
 
 	bool pressed;
@@ -378,6 +390,9 @@ struct wsov_cell *wsov_hit_cell_at(double x, double y);
 void wsov_item_add(struct wsov_cell *cell, Client *c);
 void wsov_snapshot_item_add(struct wsov_cell *cell, Client *snapshot);
 struct wsov_item *wsov_cell_item_for_client(struct wsov_cell *cell, Client *c);
+bool wsov_item_is_parked_member(const struct wsov_item *item);
+Client *wsov_item_focus_client(const struct wsov_item *item);
+void workspace_overview_client_forget(Client *c);
 int wsov_scene_node_sibling_index(struct wlr_scene_node *node);
 int wsov_item_stack_compare(const void *left, const void *right);
 bool wsov_item_is_live(const struct wsov_cell *cell,
