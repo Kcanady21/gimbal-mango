@@ -187,6 +187,7 @@ void wsov_start_animation(bool closing, double target) {
 void wsov_resume_open_animation(void) {
 	if (!wsov_is_active() || !wsov.closing)
 		return;
+	wsov.close_group_member = NULL;
 
 	wsov.target_tag = wsov.camera_tag;
 	wsov.close_tag = 0;
@@ -268,6 +269,8 @@ void wsov_finalize_close(uint32_t focus_tag) {
 	struct wsov_state *state = wsov_current;
 	Monitor *m = wsov.mon;
 	Client *focus_client = wsov.close_client;
+	Client *group_member = wsov.close_group_member;
+	wsov.close_group_member = NULL;
 	bool focus_explicit = wsov.close_focus_explicit;
 	wsov_cancel_scheduled_rebuild();
 	wsov_cancel_drag();
@@ -329,6 +332,14 @@ void wsov_finalize_close(uint32_t focus_tag) {
 	m->is_ws_overview = false;
 	mango_overview_input_barrier_end(m);
 	client_focus(focus_client, 1);
+	/* Gimbal (O1): the slot of a parked group member was picked. The overview
+	 * is gone now, so swap that member in front of its group, as a click on
+	 * its tab would. */
+	if (group_member && focus_client && group_member != focus_client &&
+		!group_member->iskilling && client_is_parked(group_member) &&
+		client_is_group_member(group_member) &&
+		client_group_head(group_member) == client_group_head(focus_client))
+		client_focus_group_member(group_member);
 	/* Opening the overview cleared the keyboard focus, so client_focus() can no
 	 * longer see that an exclusive layer owned it. Restore the layer after the
 	 * client focus state has been updated to keep exclusive focus

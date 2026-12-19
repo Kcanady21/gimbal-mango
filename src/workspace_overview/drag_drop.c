@@ -14,8 +14,12 @@ bool wsov_create_drop_indicator(void) {
 }
 
 bool wsov_drag_hides_item(struct wsov_cell *cell, Client *c) {
-	return wsov.moved && wsov.has_drag_client && c == wsov.drag_client &&
-		   cell->tag == wsov.source_tag;
+	if (wsov.moved && wsov.has_drag_client && c == wsov.drag_client &&
+		cell->tag == wsov.source_tag)
+		return true;
+	/* Gimbal (O1): dragging a group takes every member's slot with it. */
+	return c && client_is_group_member(c) &&
+		   wsov_drag_hides_group(cell, client_group_head(c));
 }
 
 bool wsov_drag_hides_group(struct wsov_cell *cell, Client *group_head) {
@@ -170,7 +174,7 @@ void wsov_destroy_drag_live(void) {
 
 static bool wsov_item_accepts_drop(const struct wsov_item *item) {
 	if (!item || item->is_snapshot || !item->client ||
-		item->client == wsov.drag_client)
+		item->client == wsov.drag_client || wsov_item_is_parked_member(item))
 		return false;
 	Client *c = item->client;
 	return ISTILED(c) || c->isfullscreen || c->ismaximizescreen;
