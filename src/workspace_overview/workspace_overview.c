@@ -1,3 +1,4 @@
+#include "mango/draw/tag-preview.h"
 #include "mango/input/seat.h"
 #include "mango/overview/overview.h"
 #include "mango/workspace_overview/workspace_overview_internal.h"
@@ -432,6 +433,7 @@ void wsov_update_root_geometry(Monitor *m) {
 bool wsov_open(Monitor *m, WorkspaceOverviewLayout layout) {
 	if (!m || m->workspace_overview || m->isoverview)
 		return false;
+	tag_preview_hide(); /* Gimbal (O4a) */
 
 	struct wsov_state *state = calloc(1, sizeof(*state));
 	if (!state)

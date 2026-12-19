@@ -20,6 +20,8 @@ enum ipc_watch_type {
 	IPC_WATCH_LAST_OPEN_SURFACE = 1 << 8,
 	IPC_WATCH_FOCUSING_CLIENT = 1 << 9,
 	IPC_WATCH_DEVICE = 1 << 10,
+	/* Gimbal (O4a): a window move started, ended or got a bar target. */
+	IPC_WATCH_DRAG = 1 << 11,
 };
 
 #define IPC_WATCH_ARRANGGE                                                     \
@@ -68,6 +70,8 @@ void ipc_notify_all_monitors(void);
 void ipc_notify_all_clients(void);
 void ipc_notify_all_tags(void);
 void ipc_notify_keymode(void);
+cJSON *build_drag_json(void);
+void ipc_notify_drag(void);
 void ipc_notify_kb_layout(void);
 /* ---------- Watch mode support ---------- */
 void ipc_notify_json_to_fd(int fd, cJSON *json);

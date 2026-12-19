@@ -145,6 +145,27 @@ struct MangoServer {
 	bool grab_trad_origin;				   /* grab started snapped or traditional-floated */
 	/* Gimbal (O3): the workspace overview was opened during this move grab. */
 	bool grab_wsov_handin;
+	/* Gimbal (O4a): a bar named this tag (on that monitor) as where the
+	 * window being moved goes when released over the bar; 0 = none. */
+	uint32_t drag_target_tag;
+	Monitor *drag_target_mon;
+	/* Gimbal (O4a): the pointer is over a bar (TOP/OVERLAY layer surface)
+	 * during a window move, and the moved window as it was when the move
+	 * began, so a release over the bar can put it back. */
+	bool drag_over_bar;
+	struct {
+		bool valid;
+		uint32_t tags;
+		struct wlr_box geom;
+		struct wlr_box float_geom;
+		struct wlr_box trad_float_geom;
+		int32_t isfloating;
+		int32_t ismaximizescreen;
+		int32_t isfullscreen;
+		int32_t iscustomsize;
+		int32_t trad_zone;
+		bool trad_floated;
+	} grab_restore;
 	float grab_trad_old_ratio;			   /* split ratio when the drag began */
 	int32_t grab_offset_x, grab_offset_y;  /* client-relative */
 	double grab_pointer_x, grab_pointer_y; /* pointer at grab start */

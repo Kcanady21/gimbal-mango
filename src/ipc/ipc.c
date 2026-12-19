@@ -5,6 +5,7 @@
 #include "mango/ext-protocol/ext-workspace.h"
 #include "mango/input/device.h"
 #include "mango/input/keyboard.h"
+#include "mango/input/pointer.h"
 #include "mango/layout/layout.h"
 #include "mango/manage/client.h"
 #include "mango/manage/layer.h"
@@ -469,6 +470,52 @@ void ipc_notify_all_tags(void) {
 		free(json_str);
 }
 
+/* Gimbal (O4a): the window move in progress, for bars that act as drop
+ * targets. */
+cJSON *build_drag_json(void) {
+	cJSON *json = cJSON_CreateObject();
+	Client *c = server.cursor_mode == CurMove ? server.grab_client : NULL;
+	cJSON_AddBoolToObject(json, "active", c != NULL);
+	if (c)
+		cJSON_AddNumberToObject(json, "client_id", c->id);
+	else
+		cJSON_AddNullToObject(json, "client_id");
+	Monitor *m = monitor_at_point(server.cursor->x, server.cursor->y);
+	if (m && m->wlr_output)
+		cJSON_AddStringToObject(json, "monitor", m->wlr_output->name);
+	else
+		cJSON_AddNullToObject(json, "monitor");
+	cJSON_AddNumberToObject(json, "x", server.cursor->x);
+	cJSON_AddNumberToObject(json, "y", server.cursor->y);
+	cJSON_AddNumberToObject(json, "target_tag", c ? server.drag_target_tag : 0);
+	return json;
+}
+
+void ipc_notify_drag(void) {
+	char *json_str = NULL;
+	size_t len = 0;
+	struct ipc_watch_client *wc, *tmp;
+	wl_list_for_each_safe(wc, tmp, &ipc_watch_clients, link) {
+		if (wc->type != IPC_WATCH_DRAG)
+			continue;
+		if (!json_str) {
+			cJSON *json = build_drag_json();
+			char *raw = cJSON_PrintUnformatted(json);
+			cJSON_Delete(json);
+			if (!raw)
+				return;
+			len = strlen(raw);
+			json_str = malloc(len + 2);
+			snprintf(json_str, len + 2, "%s\n", raw);
+			free(raw);
+		}
+		if (send(wc->fd, json_str, len + 1, 0) < 0)
+			ipc_remove_watch_client(wc);
+	}
+	if (json_str)
+		free(json_str);
+}
+
 void printstatus(enum ipc_watch_type type) {
 	wl_signal_emit(&server.print_status_signal, &type);
 }
@@ -479,6 +526,9 @@ void handle_print_status(struct wl_listener *listener, void *data) {
 
 	if (type & IPC_WATCH_KEYMODE) {
 		ipc_notify_keymode();
+	}
+	if (type & IPC_WATCH_DRAG) {
+		ipc_notify_drag();
 	}
 	if (type & IPC_WATCH_KB_LAYOUT) {
 		ipc_notify_kb_layout();
@@ -705,6 +755,8 @@ void handle_command(int client_fd, const char *cmd_raw) {
 			cJSON_AddStringToObject(resp, "monitor", m->wlr_output->name);
 		else
 			cJSON_AddNullToObject(resp, "monitor");
+	} else if (strcmp(cmd, "get drag") == 0) {
+		resp = build_drag_json();
 	} else if (strcmp(cmd, "get keymode") == 0) {
 		resp = cJSON_CreateObject();
 		cJSON_AddStringToObject(resp, "keymode", server.key_mode.mode);
@@ -1028,6 +1080,8 @@ bool handle_watch_command(int fd, const char *cmd,
 		type = IPC_WATCH_DEVICE;
 	} else if (strcmp(cmd, "watch keymode") == 0) {
 		type = IPC_WATCH_KEYMODE;
+	} else if (strcmp(cmd, "watch drag") == 0) {
+		type = IPC_WATCH_DRAG;
 	} else if (strcmp(cmd, "watch keyboardlayout") == 0) {
 		type = IPC_WATCH_KB_LAYOUT;
 	} else if (strcmp(cmd, "watch last_open_surface") == 0 ||
@@ -1068,6 +1122,9 @@ bool handle_watch_command(int fd, const char *cmd,
 	/* Pushes the initial state. */
 	cJSON *json = NULL;
 	switch (type) {
+	case IPC_WATCH_DRAG:
+		json = build_drag_json();
+		break;
 	case IPC_WATCH_MONITOR: {
 		Monitor *m = monitor_by_name(arg);
 		if (m)
