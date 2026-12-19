@@ -466,6 +466,8 @@ typedef struct {
 	int32_t workspace_overview_gap;
 	int32_t workspace_overview_drag_threshold;
 	int32_t workspace_overview_occupied_keep_seen_tags;
+	/* Gimbal (O2): open and close the workspace overview on every monitor. */
+	int32_t workspace_overview_all_monitors;
 	float workspace_overview_scroll_ratio;
 	WorkspaceOverviewScrollDirection workspace_overview_scroll_direction;
 	float workspace_overview_drag_scroll_speed;

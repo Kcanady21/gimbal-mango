@@ -188,6 +188,7 @@ void wsov_resume_open_animation(void) {
 	if (!wsov_is_active() || !wsov.closing)
 		return;
 	wsov.close_group_member = NULL;
+	wsov.close_quiet = false;
 
 	wsov.target_tag = wsov.camera_tag;
 	wsov.close_tag = 0;
@@ -271,6 +272,8 @@ void wsov_finalize_close(uint32_t focus_tag) {
 	Client *focus_client = wsov.close_client;
 	Client *group_member = wsov.close_group_member;
 	wsov.close_group_member = NULL;
+	bool quiet = wsov.close_quiet;
+	uint32_t restore_tagset = wsov.open_tagset;
 	bool focus_explicit = wsov.close_focus_explicit;
 	wsov_cancel_scheduled_rebuild();
 	wsov_cancel_drag();
@@ -279,7 +282,9 @@ void wsov_finalize_close(uint32_t focus_tag) {
 
 	wsov_detach_frame_listener();
 	mango_overview_input_barrier_begin(m);
-	if (!server.exclusive_focus)
+	/* Gimbal (O2): a quiet close must not undo the focus another monitor's
+	 * close has already restored. */
+	if (!server.exclusive_focus && !quiet)
 		mango_seat_keyboard_notify_clear_focus(server.seat);
 	wsov_destroy_cells();
 	wsov_restore_direct_layers();
@@ -297,7 +302,11 @@ void wsov_finalize_close(uint32_t focus_tag) {
 	wsov.direct_overlay_tree = NULL;
 	wsov.direct_fadeout_tree = NULL;
 
-	if (focus_tag) {
+	if (quiet && restore_tagset) {
+		/* Gimbal (O2): back to the tags this monitor showed at open; hovering
+		 * its cells may have switched its real view meanwhile. */
+		client_view_on_monitor(&(Arg){.ui = restore_tagset}, false, m, false);
+	} else if (focus_tag) {
 		client_view_on_monitor(&(Arg){.ui = wsov_tag_bit(focus_tag)}, false, m,
 							   false);
 	} else {
@@ -326,6 +335,33 @@ void wsov_finalize_close(uint32_t focus_tag) {
 		wl_event_loop_add_idle(server.event_loop, wsov_destroy_state, state);
 	pointer_cursor_activity();
 
+	if (quiet) {
+		/* Gimbal (O2): keep this monitor's selection on its own windows, but
+		 * leave keyboard focus to the monitor the user acted on. */
+		Client *previous_sel = m->sel;
+		m->sel = client_focus_top(m);
+		/* Hovering this monitor's cells may have focused a window the restore
+		 * just hid. It must not keep the keyboard or look focused. */
+		if (previous_sel && previous_sel != m->sel &&
+			previous_sel->isfocusing && !previous_sel->iskilling) {
+			struct wlr_surface *kb =
+				server.seat->keyboard_state.focused_surface;
+			if (kb && kb == client_surface(previous_sel) &&
+				!VISIBLEON(previous_sel, m))
+				client_focus(client_focus_top(server.selected_monitor), 1);
+			kb = server.seat->keyboard_state.focused_surface;
+			if (previous_sel->isfocusing &&
+				(!kb || kb != client_surface(previous_sel))) {
+				previous_sel->isfocusing = false;
+				client_set_unfocused_opacity_animation(previous_sel);
+			}
+		}
+		m->is_ws_overview = false;
+		mango_overview_input_barrier_end(m);
+		pointer_process_motion(0, NULL, 0, 0, 0, 0);
+		wlr_output_schedule_frame(m->wlr_output);
+		return;
+	}
 	if (!focus_explicit && !focus_client)
 		focus_client = client_focus_top(m);
 	/* Release the input barrier immediately before focusing the destination. */
@@ -404,6 +440,7 @@ bool wsov_open(Monitor *m, WorkspaceOverviewLayout layout) {
 	struct wsov_state *previous = wsov_enter_state(m);
 	wsov.mon = m;
 	wsov.layout = layout;
+	wsov.open_tagset = m->tagset[m->seltags] & TAGMASK;
 	if (m->workspace_overview_scope == OCCUPIED_WORKSPACE &&
 		config.workspace_overview_occupied_keep_seen_tags) {
 		for (int tag = 1; tag <= config.tag_num; tag++) {
@@ -540,9 +577,23 @@ void workspace_overview_gesture_cancel(Monitor *m, bool closing) {
 	if (closing) {
 		wsov_resume_open_animation();
 	} else {
+		wsov_close_other_monitors(m);
 		wsov_close(wsov.target_tag, NULL);
 	}
 	wsov_leave_state(previous);
+
+	/* Gimbal (O2): a cancelled closing swipe reopens the others too. */
+	if (closing && config.workspace_overview_all_monitors) {
+		Monitor *other;
+		wl_list_for_each(other, &server.monitors, link) {
+			if (other == m || !other->workspace_overview)
+				continue;
+			struct wsov_state *prev = wsov_enter_state(other);
+			if (wsov.closing)
+				wsov_resume_open_animation();
+			wsov_leave_state(prev);
+		}
+	}
 }
 
 void wsov_rebuild(void) {
@@ -616,9 +667,110 @@ void wsov_refresh_workspace_or_rebuild(uint32_t tags) {
 		wsov_rebuild();
 }
 
+/* Gimbal (O2): the monitors the overview opens on with
+ * workspace_overview_all_monitors, the selected one last so its selection and
+ * keyboard focus are set last. */
+static bool wsov_monitor_can_open(Monitor *m) {
+	return m && m->wlr_output && m->wlr_output->enabled && !m->isoverview;
+}
+
+static void wsov_open_on(Monitor *m, const Arg *arg) {
+	if (m->workspace_overview) {
+		struct wsov_state *previous = wsov_enter_state(m);
+		if (wsov.closing)
+			wsov_resume_open_animation();
+		wsov_leave_state(previous);
+		return;
+	}
+	m->workspace_overview_scope =
+		arg->i == OCCUPIED_WORKSPACE ? OCCUPIED_WORKSPACE : ALL_WORKSPACE;
+	WorkspaceOverviewLayout layout = arg->i2 == WORKSPACE_OVERVIEW_SCROLL
+										 ? WORKSPACE_OVERVIEW_SCROLL
+										 : WORKSPACE_OVERVIEW_GRID;
+	wsov_open(m, layout);
+}
+
+static void wsov_open_all_monitors(Monitor *selected, const Arg *arg) {
+	Monitor *m;
+	wl_list_for_each(m, &server.monitors, link) {
+		if (m != selected && wsov_monitor_can_open(m))
+			wsov_open_on(m, arg);
+	}
+	if (wsov_monitor_can_open(selected))
+		wsov_open_on(selected, arg);
+}
+
+static bool wsov_open_anywhere(void) {
+	Monitor *m;
+	wl_list_for_each(m, &server.monitors, link) {
+		if (m->workspace_overview && workspace_overview_is_active_on(m) &&
+			!m->workspace_overview->closing)
+			return true;
+	}
+	return false;
+}
+
+/* Gimbal (O2): close every open overview except primary's, quietly: no
+ * keyboard focus change, each back to the tags it showed at open. Call it
+ * before closing primary, so primary's close sets focus last. */
+void wsov_close_other_monitors(Monitor *primary) {
+	if (!config.workspace_overview_all_monitors)
+		return;
+	Monitor *m;
+	wl_list_for_each(m, &server.monitors, link) {
+		if (m == primary || !m->workspace_overview ||
+			!workspace_overview_is_active_on(m))
+			continue;
+		struct wsov_state *previous = wsov_enter_state(m);
+		if (!wsov.closing) {
+			uint32_t restore = wsov.open_tagset;
+			uint32_t tag = restore ? (uint32_t)__builtin_ctz(restore) + 1 : 0;
+			wsov.close_quiet = true;
+			wsov.close_group_member = NULL;
+			wsov_close(tag, NULL);
+		}
+		wsov_leave_state(previous);
+	}
+}
+
+/* The monitor whose close sets keyboard focus: the selected one when it has
+ * an open overview, otherwise the first monitor that has one. */
+static Monitor *wsov_primary_monitor(Monitor *selected) {
+	if (selected && selected->workspace_overview &&
+		workspace_overview_is_active_on(selected))
+		return selected;
+	Monitor *m;
+	wl_list_for_each(m, &server.monitors, link) {
+		if (m->workspace_overview && workspace_overview_is_active_on(m))
+			return m;
+	}
+	return selected;
+}
+
+static void wsov_close_on(Monitor *m, uint32_t focus_tag, bool use_target) {
+	if (!m || !m->workspace_overview)
+		return;
+	struct wsov_state *previous = wsov_enter_state(m);
+	if (!wsov.closing)
+		wsov_close(use_target ? wsov.target_tag : focus_tag, NULL);
+	wsov_leave_state(previous);
+}
+
 int32_t toggle_workspace_overview(const Arg *arg) {
 	Monitor *m = server.selected_monitor;
-	if (!m || server.grab_client || m->isoverview)
+	if (!m || server.grab_client)
+		return 0;
+	if (config.workspace_overview_all_monitors) {
+		if (wsov_open_anywhere()) {
+			Monitor *primary = wsov_primary_monitor(m);
+			wsov_close_other_monitors(primary);
+			wsov_close_on(primary, 0, true);
+		} else {
+			wsov_open_all_monitors(m, arg);
+		}
+		return 0;
+	}
+	if (m->isoverview)
 		return 0;
 	if (m->workspace_overview) {
 		struct wsov_state *previous = wsov_enter_state(m);
@@ -640,7 +792,13 @@ int32_t toggle_workspace_overview(const Arg *arg) {
 
 int32_t enter_workspace_overview(const Arg *arg) {
 	Monitor *m = server.selected_monitor;
-	if (!m || server.grab_client || m->isoverview)
+	if (!m || server.grab_client)
+		return 0;
+	if (config.workspace_overview_all_monitors) {
+		wsov_open_all_monitors(m, arg);
+		return 0;
+	}
+	if (m->isoverview)
 		return 0;
 	if (m->workspace_overview) {
 		struct wsov_state *previous = wsov_enter_state(m);
@@ -659,6 +817,9 @@ int32_t enter_workspace_overview(const Arg *arg) {
 
 int32_t leave_workspace_overview(const Arg *arg) {
 	Monitor *m = server.selected_monitor;
+	if (config.workspace_overview_all_monitors)
+		m = wsov_primary_monitor(m);
+	wsov_close_other_monitors(m);
 	if (m && m->workspace_overview) {
 		struct wsov_state *previous = wsov_enter_state(m);
 		wsov_close(0, NULL);

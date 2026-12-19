@@ -7,13 +7,13 @@ static bool wsov_handle_key_impl(uint32_t sym) {
 
 	switch (sym) {
 	case XKB_KEY_Escape:
-		if (!wsov.closing)
-			wsov_close(wsov.target_tag, NULL);
-		return true;
 	case XKB_KEY_Return:
 	case XKB_KEY_KP_Enter:
-		if (!wsov.closing)
+		/* Gimbal (O2): the other monitors close with this one. */
+		if (!wsov.closing) {
+			wsov_close_other_monitors(wsov.mon);
 			wsov_close(wsov.target_tag, NULL);
+		}
 		return true;
 	case XKB_KEY_Left:
 	case XKB_KEY_h:
@@ -221,6 +221,8 @@ wsov_handle_button_impl(const struct wlr_pointer_button_event *event) {
 			 * once the overview has closed on its shown member. */
 			wsov.close_group_member =
 				wsov_item_is_parked_member(item) ? item->client : NULL;
+			/* Gimbal (O2): a pick on one monitor closes them all. */
+			wsov_close_other_monitors(wsov.mon);
 			wsov_close(tag, focus);
 		}
 		server.cursor_mode = CurNormal;
