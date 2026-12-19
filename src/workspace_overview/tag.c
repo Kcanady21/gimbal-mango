@@ -128,6 +128,15 @@ void wsov_sync_monitor_selection(void) {
 	Client *top = wsov_focus_top_for_tag(wsov.target_tag);
 	if (!top)
 		return;
+	/* Gimbal (O2): with an overview on every monitor, only the monitor under
+	 * the pointer moves keyboard focus; the others just track their own
+	 * selection (opening them, or windows changing there, must not pull
+	 * focus away). */
+	if (config.workspace_overview_all_monitors &&
+		wsov.mon != server.selected_monitor) {
+		wsov.mon->sel = top;
+		return;
+	}
 	if (wsov.mon->sel != top || !top->isfocusing)
 		client_focus(top, 0);
 	if (wsov.mon->sel != top)
