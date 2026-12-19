@@ -756,9 +756,21 @@ static void wsov_close_on(Monitor *m, uint32_t focus_tag, bool use_target) {
 	wsov_leave_state(previous);
 }
 
+/* Gimbal (O3): a move grab may open (or close) the overview; a resize may
+ * not. */
+static bool wsov_grab_blocks(void) {
+	return server.grab_client && server.cursor_mode != CurMove;
+}
+
+/* Gimbal (O3): after opening during a move grab, hand the drag to it. */
+static void wsov_after_open(void) {
+	if (server.grab_client && server.cursor_mode == CurMove)
+		pointer_wsov_handin();
+}
+
 int32_t toggle_workspace_overview(const Arg *arg) {
 	Monitor *m = server.selected_monitor;
-	if (!m || server.grab_client)
+	if (!m || wsov_grab_blocks())
 		return 0;
 	if (config.workspace_overview_all_monitors) {
 		if (wsov_open_anywhere()) {
@@ -767,6 +779,7 @@ int32_t toggle_workspace_overview(const Arg *arg) {
 			wsov_close_on(primary, 0, true);
 		} else {
 			wsov_open_all_monitors(m, arg);
+			wsov_after_open();
 		}
 		return 0;
 	}
@@ -786,16 +799,18 @@ int32_t toggle_workspace_overview(const Arg *arg) {
 											 ? WORKSPACE_OVERVIEW_SCROLL
 											 : WORKSPACE_OVERVIEW_GRID;
 		wsov_open(m, layout);
+		wsov_after_open();
 	}
 	return 0;
 }
 
 int32_t enter_workspace_overview(const Arg *arg) {
 	Monitor *m = server.selected_monitor;
-	if (!m || server.grab_client)
+	if (!m || wsov_grab_blocks())
 		return 0;
 	if (config.workspace_overview_all_monitors) {
 		wsov_open_all_monitors(m, arg);
+		wsov_after_open();
 		return 0;
 	}
 	if (m->isoverview)
@@ -811,6 +826,7 @@ int32_t enter_workspace_overview(const Arg *arg) {
 											 ? WORKSPACE_OVERVIEW_SCROLL
 											 : WORKSPACE_OVERVIEW_GRID;
 		wsov_open(m, layout);
+		wsov_after_open();
 	}
 	return 0;
 }

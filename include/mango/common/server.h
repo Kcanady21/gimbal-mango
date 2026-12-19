@@ -143,6 +143,8 @@ struct MangoServer {
 	int32_t grab_trad_split;			   /* traditional split line being dragged */
 	int32_t grab_trad_unsnap_zone;		   /* zone of a grabbed snapped window */
 	bool grab_trad_origin;				   /* grab started snapped or traditional-floated */
+	/* Gimbal (O3): the workspace overview was opened during this move grab. */
+	bool grab_wsov_handin;
 	float grab_trad_old_ratio;			   /* split ratio when the drag began */
 	int32_t grab_offset_x, grab_offset_y;  /* client-relative */
 	double grab_pointer_x, grab_pointer_y; /* pointer at grab start */
