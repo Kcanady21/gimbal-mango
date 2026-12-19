@@ -6,6 +6,7 @@
 #include "mango/common/server.h"
 #include "mango/common/util.h"
 #include "mango/dispatch/bind.h"
+#include "mango/draw/tag-preview.h"
 #include "mango/draw/title-message-bar.h"
 #include "mango/draw/window-menu.h"
 #include "mango/ext-protocol/foreign-toplevel.h"
@@ -2788,6 +2789,7 @@ void handle_client_unmap(struct wl_listener *listener, void *data) {
 		server.cursor_mode = CurNormal;
 		server.grab_client = NULL;
 		server.grab_button = 0;
+		pointer_drag_ended(); /* Gimbal (O4a) */
 		if (server.drop_client) {
 			server.drop_client->enable_drop_area_draw = false;
 			client_set_drop_area(server.drop_client);
@@ -3567,6 +3569,9 @@ void client_view_on_monitor(const Arg *arg, bool want_animation, Monitor *m,
 	if (arg->ui == 0) {
 		return;
 	}
+
+	/* Gimbal (O4a): keep a picture of the tag being left, for bar previews. */
+	tag_preview_snapshot_current(m);
 
 	if (arg->ui == UINT32_MAX) {
 		if (m->tagset[0] != m->tagset[1]) {

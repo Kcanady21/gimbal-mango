@@ -368,9 +368,13 @@ void client_drag_card_layout(Client *c) {
 		wlr_scene_buffer_set_source_box(buffer, &source);
 		wsov_live_effects_apply_surface(c->drag_card_effects, buffer,
 										effect_scale);
+		/* Gimbal (O4a): a card bound for a bar's tag is drawn faded. */
+		float target_fade =
+			c == server.grab_client && server.drag_target_tag ? 0.6f : 1.0f;
 		wlr_scene_buffer_set_opacity(
 			buffer,
-			CLAMP_FLOAT(c->opacity_animation.current_opacity, 0.0, 1.0));
+			CLAMP_FLOAT(c->opacity_animation.current_opacity, 0.0, 1.0) *
+				target_fade);
 	}
 
 	if (server.active_capture_count > 0 && c->shield_when_capture) {
@@ -721,6 +725,7 @@ bool client_drag_finish_on_group(Client *c, double x, double y) {
 	server.grab_button = 0;
 	server.cursor_mode = CurNormal;
 	server.start_drag_window = false;
+	pointer_drag_ended(); /* Gimbal (O4a) */
 	client_drag_restore_state(c);
 	c->drag_to_tile = false;
 	if (server.drop_client) {
@@ -749,6 +754,7 @@ void client_drag_cancel_wsov_handoff(Client *c) {
 	server.group_bar_drag_client = NULL;
 	/* Gimbal (O3): the grab is over; nothing to put back any more. */
 	server.grab_wsov_handin = false;
+	pointer_drag_ended(); /* Gimbal (O4a) */
 	server.grab_unmaximize_pending = false;
 	server.grab_was_maximized = false;
 	c->drag_state_saved = false;

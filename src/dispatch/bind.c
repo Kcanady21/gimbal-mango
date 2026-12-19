@@ -4,6 +4,7 @@
 #include "mango/common/server.h"
 #include "mango/common/util.h"
 #include "mango/config/parse.h"
+#include "mango/draw/tag-preview.h"
 #include "mango/draw/title-message-bar.h"
 #include "mango/ext-protocol/ext-workspace.h"
 #include "mango/ext-protocol/foreign-toplevel.h"
@@ -21,6 +22,7 @@
 #include "mango/layout/tag_ratio.h"
 #include "mango/layout/traditional.h"
 #include "mango/manage/client.h"
+#include "mango/manage/drag_drop.h"
 #include "mango/manage/misc.h"
 #include "mango/manage/monitor.h"
 #include "mango/manage/monitor_state.h"
@@ -1644,6 +1646,26 @@ int32_t tag_silent(const Arg *arg) {
 	return 0;
 }
 
+/* Gimbal (O4a): `dragtarget,<tag>` from a bar while a window is being moved:
+ * a release over the bar sends it to that tag on the monitor under the
+ * pointer; `dragtarget,0` clears it. Nothing happens without a move. */
+int32_t drag_target(const Arg *arg) {
+	Client *c = server.cursor_mode == CurMove ? server.grab_client : NULL;
+	if (!c)
+		return 0;
+	uint32_t tag = arg->ui <= (uint32_t)config.tag_num ? arg->ui : 0;
+	Monitor *m =
+		tag ? monitor_at_point(server.cursor->x, server.cursor->y) : NULL;
+	if (tag == server.drag_target_tag && m == server.drag_target_mon)
+		return 0;
+	server.drag_target_tag = m ? tag : 0;
+	server.drag_target_mon = m;
+	if (client_drag_card_active(c))
+		client_drag_card_layout(c);
+	printstatus(IPC_WATCH_DRAG);
+	return 0;
+}
+
 int32_t tag_to_left(const Arg *arg) {
 	if (!server.selected_monitor)
 		return 0;
@@ -2416,6 +2438,8 @@ static bool overview_client_on_current_tags(Client *c, bool only_current,
 
 /* Enter or leave overview mode on the given monitor. */
 void set_overview(const Arg *arg, bool enter, Monitor *m) {
+	if (enter)
+		tag_preview_hide(); /* Gimbal (O4a) */
 	Client *c = NULL;
 	Client *sel = NULL;
 	uint32_t target = 0;
