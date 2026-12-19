@@ -105,6 +105,73 @@ struct wsov_item *wsov_cell_item_for_client(struct wsov_cell *cell, Client *c) {
 	return NULL;
 }
 
+bool wsov_item_is_parked_member(const struct wsov_item *item) {
+	return item && !item->is_snapshot && item->group_front &&
+		   item->client != item->group_front;
+}
+
+/* The client a click, hover or drag on this item acts on: a split group acts
+ * on the member shown on screen, so the group stays together. */
+Client *wsov_item_focus_client(const struct wsov_item *item) {
+	if (!item)
+		return NULL;
+	return item->group_front ? item->group_front : item->client;
+}
+
+/* A parked member can be drawn when it is alive and still has a mapped
+ * surface; one being unmapped is marked iskilling before the group lets go. */
+static bool wsov_group_member_drawable(Client *c) {
+	if (!c || c->iskilling || !c->scene)
+		return false;
+	struct wlr_surface *surface = client_surface(c);
+	return surface && surface->mapped;
+}
+
+/*
+ * Gimbal (O1): add the parked members of front's group right after front's
+ * item, in tab order, so every window of the group has its own slot.
+ */
+static void wsov_add_group_member_items(struct wsov_cell *cell, Client *front,
+										int front_index) {
+	if (!client_is_group_member(front) || client_is_parked(front))
+		return;
+
+	int count = 0;
+	for (Client *cur = client_group_head(front); cur; cur = cur->group_next) {
+		if (cur == front ||
+			(client_is_parked(cur) && wsov_group_member_drawable(cur)))
+			count++;
+	}
+	if (count < 2)
+		return;
+
+	struct wsov_item base = cell->items[front_index];
+	int index = 0;
+	for (Client *cur = client_group_head(front); cur; cur = cur->group_next) {
+		if (cur != front &&
+			!(client_is_parked(cur) && wsov_group_member_drawable(cur)))
+			continue;
+		if (cur == front) {
+			struct wsov_item *item = &cell->items[front_index];
+			item->group_front = front;
+			item->group_index = index++;
+			item->group_count = count;
+			continue;
+		}
+		int before = cell->item_count;
+		wsov_item_add(cell, cur);
+		if (cell->item_count == before)
+			continue;
+		struct wsov_item *item = &cell->items[cell->item_count - 1];
+		item->layer = base.layer;
+		item->border_width = base.border_width;
+		item->workspace_geom = base.workspace_geom;
+		item->group_front = front;
+		item->group_index = index++;
+		item->group_count = count;
+	}
+}
+
 int wsov_scene_node_sibling_index(struct wlr_scene_node *node) {
 	if (!node || !node->parent)
 		return INT_MAX;
@@ -124,10 +191,17 @@ int wsov_item_stack_compare(const void *left, const void *right) {
 	if (a->layer != b->layer)
 		return a->layer < b->layer ? -1 : 1;
 
+	/* A split group stacks where its shown member stacks. */
+	Client *a_client = a->group_front ? a->group_front : a->client;
+	Client *b_client = b->group_front ? b->group_front : b->client;
+	if (a_client && a_client == b_client && a->group_front)
+		return a->group_index < b->group_index	 ? -1
+			   : a->group_index > b->group_index ? 1
+												 : 0;
 	struct wlr_scene_node *a_node =
-		a->client && a->client->scene ? &a->client->scene->node : NULL;
+		a_client && a_client->scene ? &a_client->scene->node : NULL;
 	struct wlr_scene_node *b_node =
-		b->client && b->client->scene ? &b->client->scene->node : NULL;
+		b_client && b_client->scene ? &b_client->scene->node : NULL;
 	int a_index = wsov_scene_node_sibling_index(a_node);
 	int b_index = wsov_scene_node_sibling_index(b_node);
 	if (a_index == b_index)
@@ -173,7 +247,9 @@ void wsov_capture_cell_items(struct wsov_cell *cell) {
 		if (!wsov_client_on_tag(c, cell->tag))
 			continue;
 		wsov_item_add(cell, c);
-		cell->items[cell->item_count - 1].workspace_geom = c->animation.current;
+		int front_index = cell->item_count - 1;
+		cell->items[front_index].workspace_geom = c->animation.current;
+		wsov_add_group_member_items(cell, c, front_index);
 	}
 	wl_list_for_each(c, &server.fadeout_clients, fadeout_link) {
 		if (c->mon != wsov.mon)
@@ -376,6 +452,69 @@ void wsov_capture_cell_bars(struct wsov_cell *cell) {
 	}
 }
 
+/*
+ * Gimbal (O1): a member of a split group gets the column under its own tab
+ * (the strip divides the frame's inner width equally, as
+ * client_draw_group_bar does) and is drawn there at its own aspect ratio,
+ * centred across and aligned to the top of the column, below the strip.
+ */
+static void wsov_position_group_slot(struct wsov_cell *cell,
+									 struct wsov_item *item, double scale_x,
+									 double scale_y) {
+	if (!item->group_front || item->group_count < 2)
+		return;
+	struct wlr_box geo = item->workspace_geom;
+	int32_t bw = item->border_width;
+	int32_t inset = client_group_bar_inset(item->group_front);
+	/* The tabs are drawn above the slots even while the strip is slid away
+	 * on screen, so always keep their band free. */
+	int32_t band = inset;
+	if (band <= 0 && client_wants_group_bar(item->group_front))
+		band = (int32_t)config.group_bar_height;
+	int32_t inner_w = geo.width - 2 * bw;
+	int32_t avail_h = geo.height - 2 * bw - band;
+	/* The window without its title strip: border + content. */
+	int32_t frame_w = geo.width;
+	int32_t frame_h = geo.height - inset;
+	if (inner_w <= 0 || avail_h <= 0 || frame_w <= 0 || frame_h <= 0)
+		return;
+
+	int n = item->group_count;
+	int i = item->group_index;
+	int32_t seg = inner_w / n;
+	int32_t rem = inner_w % n;
+	int32_t col_x = geo.x + bw + i * seg + MANGO_MIN(i, rem);
+	int32_t col_w = seg + (i < rem ? 1 : 0);
+	int32_t col_y = geo.y + bw + band;
+	/* Keep the slots apart: a gap of a few screen pixels in the preview. */
+	int32_t gap = MANGO_MAX(
+		bw, (int32_t)lround(4.0 / MANGO_MAX(0.01, fmin(scale_x, scale_y))));
+	double fit = fmin((double)MANGO_MAX(1, col_w - 2 * gap) / frame_w,
+					  (double)MANGO_MAX(1, avail_h - 2 * gap) / frame_h);
+	if (fit <= 0.0)
+		return;
+	if (fit > 1.0)
+		fit = 1.0;
+	double slot_w = frame_w * fit;
+	double slot_h = frame_h * fit;
+	double slot_x = col_x + (col_w - slot_w) / 2.0;
+	double slot_y = col_y + gap;
+
+	int x = cell->box.x + wsov_border_width() +
+			(int)lround((slot_x - wsov.mon->m.x) * scale_x);
+	int y = cell->box.y + wsov_border_width() +
+			(int)lround((slot_y - wsov.mon->m.y) * scale_y);
+	item->box = (struct wlr_box){
+		x,
+		y,
+		MANGO_MAX(1, (int)lround(slot_w * scale_x)),
+		MANGO_MAX(1, (int)lround(slot_h * scale_y)),
+	};
+	item->render_scale_x = scale_x * fit;
+	item->render_scale_y = scale_y * fit;
+	item->render_scale = fmin(item->render_scale_x, item->render_scale_y);
+}
+
 void wsov_position_cell_items(struct wsov_cell *cell) {
 	double scale_x = (double)cell->buffer_w / MANGO_MAX(1, wsov.mon->m.width);
 	double scale_y = (double)cell->buffer_h / MANGO_MAX(1, wsov.mon->m.height);
@@ -391,6 +530,7 @@ void wsov_position_cell_items(struct wsov_cell *cell) {
 		cell->items[i].render_scale = fmin(scale_x, scale_y);
 		cell->items[i].render_scale_x = scale_x;
 		cell->items[i].render_scale_y = scale_y;
+		wsov_position_group_slot(cell, &cell->items[i], scale_x, scale_y);
 	}
 }
 
@@ -723,7 +863,8 @@ void wsov_render_client(struct wlr_render_pass *pass, struct wsov_cell *cell,
 		.height = (int)lround(item->box.height * buffer_scale),
 	};
 
-	const float *frame_color = (!item->is_snapshot && c && c->border)
+	const float *frame_color = (!item->is_snapshot && c && c->border &&
+								!wsov_item_is_parked_member(item))
 								   ? get_border_color(c)
 								   : config.bordercolor;
 	int border_x = !item->is_snapshot && item->border_width > 0
@@ -770,6 +911,13 @@ void wsov_render_client(struct wlr_render_pass *pass, struct wsov_cell *cell,
 
 	if (render_scale <= 0.0)
 		return;
+	/* Gimbal (O1): a group slot is drawn smaller than the window, without its
+	 * title strip. Scale the content into the slot, as the live copy does. */
+	if (!live && item->group_front && item->group_count > 1) {
+		wsov_render_client_unclipped(pass, cell, item, resources, buffer_scale);
+		return;
+	}
+
 	/* Live clients own their surface and effects. Only the frame and non-live
 	 * content belong in the offscreen cell buffer. */
 	if (live) {
@@ -925,7 +1073,9 @@ void wsov_render_client_unclipped(struct wlr_render_pass *pass,
 	};
 
 	const float *frame_color =
-		c && c->border ? get_border_color(c) : config.bordercolor;
+		c && c->border && !wsov_item_is_parked_member(item)
+			? get_border_color(c)
+			: config.bordercolor;
 	int border_x =
 		MANGO_MAX(1, (int)lround(item->border_width * render_scale_x));
 	int border_y =
@@ -954,6 +1104,18 @@ void wsov_render_client_unclipped(struct wlr_render_pass *pass,
 
 	struct wlr_box client_clip;
 	wsov_live_client_clip(c, &client_clip);
+#ifdef XWAYLAND
+	/* A parked X11 member has no monitor, so its clip misses the title strip
+	 * inset; its surface size is the content it last drew. */
+	if (client_is_x11(c) && wsov_item_is_parked_member(item)) {
+		struct wlr_surface *surface = client_surface(c);
+		if (surface && surface->current.width > 0 &&
+			surface->current.height > 0) {
+			client_clip.width = surface->current.width;
+			client_clip.height = surface->current.height;
+		}
+	}
+#endif
 	if (client_clip.width <= 0 || client_clip.height <= 0)
 		return;
 

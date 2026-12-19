@@ -154,6 +154,23 @@ void workspace_overview_prepare_output_frame(Monitor *m) {
 }
 
 void workspace_overview_client_commit(Client *c) {
+	/* Gimbal (O1): a parked group member drawn in its group's slot redraws
+	 * with the cell of the member shown on screen. */
+	if (c && client_is_parked(c) && client_is_group_member(c)) {
+		Client *front = client_group_active(c);
+		if (!front || !workspace_overview_is_active_on(front->mon))
+			return;
+		struct wsov_state *previous = wsov_enter_state(front->mon);
+		for (int i = 0; i < wsov.cell_count; i++) {
+			if (wsov_cell_has_client(&wsov.cells[i], c)) {
+				wsov.cells[i].contents_dirty = true;
+				wsov.cells[i].foreground_dirty = true;
+			}
+		}
+		wsov_schedule_dirty_render();
+		wsov_leave_state(previous);
+		return;
+	}
 	if (!c || !workspace_overview_is_active_on(c->mon))
 		return;
 	struct wsov_state *previous = wsov_enter_state(c->mon);
@@ -247,7 +264,55 @@ void workspace_overview_client_added(Client *c) {
 	wsov_leave_state(previous);
 }
 
+/*
+ * Gimbal (O1): a client without a monitor (a parked group member, or a shown
+ * member that was just replaced in its group) can still be drawn in a split
+ * group's slots. Drop every reference to it before it goes away.
+ */
+void workspace_overview_client_forget(Client *c) {
+	if (!c)
+		return;
+	Monitor *m;
+	wl_list_for_each(m, &server.monitors, link) {
+		if (!workspace_overview_is_active_on(m))
+			continue;
+		struct wsov_state *previous = wsov_enter_state(m);
+		if (c == wsov.close_client)
+			wsov.close_client = NULL;
+		if (c == wsov.close_group_member)
+			wsov.close_group_member = NULL;
+		if (c == wsov.drag_client)
+			wsov_cancel_drag();
+		uint32_t tags = 0;
+		for (int i = 0; i < wsov.cell_count; i++) {
+			if (wsov_cell_has_client(&wsov.cells[i], c))
+				tags |= wsov_tag_bit(wsov.cells[i].tag);
+		}
+		if (tags) {
+			if (wsov.closing) {
+				for (int i = 0; i < wsov.cell_count; i++) {
+					if (!(tags & wsov_tag_bit(wsov.cells[i].tag)))
+						continue;
+					wsov_capture_cell_items(&wsov.cells[i]);
+					wsov_position_cell_items(&wsov.cells[i]);
+				}
+			} else {
+				wsov_refresh_workspace_or_rebuild(tags);
+				if (workspace_overview_is_active_on(m) && !wsov.closing) {
+					wsov_rebuild_live_projection();
+					wsov_render_tags(wsov_tag_bit(wsov.target_tag));
+				}
+			}
+		}
+		wsov_leave_state(previous);
+	}
+}
+
 void workspace_overview_client_removed(Client *c) {
+	if (c && !workspace_overview_is_active_on(c->mon)) {
+		workspace_overview_client_forget(c);
+		return;
+	}
 	if (!c || !workspace_overview_is_active_on(c->mon))
 		return;
 	struct wsov_state *previous = wsov_enter_state(c->mon);
