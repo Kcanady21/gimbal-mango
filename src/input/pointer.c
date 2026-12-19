@@ -6,6 +6,8 @@
 #include "mango/common/server.h"
 #include "mango/common/util.h"
 #include "mango/dispatch/bind.h"
+#include "mango/draw/tag-preview.h"
+#include "mango/draw/window-menu.h"
 #include "mango/input/cursor_shake.h"
 #include "mango/input/device.h"
 #include "mango/input/keyboard.h"
@@ -23,7 +25,6 @@
 #include "mango/manage/tab.h"
 #include "mango/overview/overview.h"
 #include "mango/switcher/switcher.h"
-#include "mango/draw/window-menu.h"
 #include "mango/workspace_overview/workspace_overview.h"
 #include <math.h>
 #include <scenefx/types/wlr_scene.h>
@@ -921,6 +922,7 @@ void handle_cursor_motion_absolute(struct wl_listener *listener, void *data) {
 	dy = ly - server.cursor->y;
 	pointer_process_motion(event->time_msec, &event->pointer->base, dx, dy, dx,
 						   dy);
+	tag_preview_pointer_motion(); /* Gimbal (O4a) */
 	cursor_shake_motion(event->time_msec, dx, dy);
 }
 
@@ -1167,6 +1169,21 @@ bool pointer_begin_move_resize(Client *gc, uint32_t mode, double x, double y,
 	}
 
 	server.grab_wsov_handin = false;
+	/* Gimbal (O4a): remember the window before anything below changes it,
+	 * so a release over the bar can put it back. */
+	server.grab_restore.valid = mode == CurMove;
+	if (mode == CurMove) {
+		server.grab_restore.tags = gc->tags;
+		server.grab_restore.geom = gc->geom;
+		server.grab_restore.float_geom = gc->float_geom;
+		server.grab_restore.trad_float_geom = gc->trad_float_geom;
+		server.grab_restore.isfloating = gc->isfloating;
+		server.grab_restore.ismaximizescreen = gc->ismaximizescreen;
+		server.grab_restore.isfullscreen = gc->isfullscreen;
+		server.grab_restore.iscustomsize = gc->iscustomsize;
+		server.grab_restore.trad_zone = gc->trad_zone;
+		server.grab_restore.trad_floated = gc->trad_floated;
+	}
 
 	/* Gimbal: a maximized window keeps its maximize state across the drag
 	 * (below); upstream's prepare/restore handles a tiled fullscreen one. */
@@ -1274,6 +1291,195 @@ bool pointer_begin_move_resize(Client *gc, uint32_t mode, double x, double y,
 	server.grab_pointer_x = server.cursor->x;
 	server.grab_pointer_y = server.cursor->y;
 
+	/* Gimbal (O4a): tell bars a window move started. */
+	if (mode == CurMove) {
+		server.drag_target_tag = 0;
+		server.drag_target_mon = NULL;
+		server.drag_over_bar = false;
+		printstatus(IPC_WATCH_DRAG);
+	}
+	return true;
+}
+
+static int pointer_drag_status_idle_pending;
+static void pointer_drag_status_idle(void *data) {
+	(void)data;
+	pointer_drag_status_idle_pending = 0;
+	printstatus(IPC_WATCH_DRAG);
+}
+
+/* Gimbal (O4a): a window move ended (whatever path ended it). Clear the bar
+ * target and tell bars once the grab state has settled. */
+void pointer_drag_ended(void) {
+	server.drag_target_tag = 0;
+	server.drag_target_mon = NULL;
+	server.drag_over_bar = false;
+	server.grab_restore.valid = false;
+	if (!pointer_drag_status_idle_pending && server.event_loop) {
+		pointer_drag_status_idle_pending = 1;
+		wl_event_loop_add_idle(server.event_loop, pointer_drag_status_idle,
+							   NULL);
+	}
+}
+
+/* Gimbal (O4a): a bar (TOP or OVERLAY layer-shell surface) under the
+ * pointer, ignoring the drag card above it. */
+static bool pointer_bar_layer_at(double x, double y,
+								 struct wlr_surface **psurface, double *psx,
+								 double *psy, LayerSurface **player) {
+	static const int bar_layers[] = {LyrOverlay, LyrTop};
+	for (size_t i = 0; i < sizeof(bar_layers) / sizeof(bar_layers[0]); i++) {
+		double nx = 0, ny = 0;
+		struct wlr_scene_node *node = mango_scene_node_at(
+			&server.layers_wrap[bar_layers[i]]->node, x, y, &nx, &ny);
+		if (!node || node->type != WLR_SCENE_NODE_BUFFER)
+			continue;
+		MangoSceneNode *data = mango_scene_node_find(node);
+		if (!data || data->type != LayerShell)
+			continue;
+		struct wlr_scene_surface *scene_surface =
+			wlr_scene_surface_try_from_buffer(wlr_scene_buffer_from_node(node));
+		if (!scene_surface)
+			continue;
+		if (psurface)
+			*psurface = scene_surface->surface;
+		if (psx)
+			*psx = nx;
+		if (psy)
+			*psy = ny;
+		if (player)
+			*player = data->owner;
+		return true;
+	}
+	return false;
+}
+
+/* Gimbal (O4a): while a window is moved, the bar under the pointer gets
+ * enter/motion (never buttons: the press belongs to the move), so it can
+ * name a drop target. Window previews that would mean another drop step
+ * aside while the pointer is on the bar. */
+static void pointer_drag_bar_hover(uint32_t time) {
+	struct wlr_surface *surface = NULL;
+	double sx = 0, sy = 0;
+	LayerSurface *bar = NULL;
+	if (pointer_bar_layer_at(server.cursor->x, server.cursor->y, &surface, &sx,
+							 &sy, &bar)) {
+		/* Keep the card off the bar so its numbers stay visible: below a
+		 * bar in the upper half of the screen, above one in the lower. */
+		Client *gc = server.grab_client;
+		if (gc && client_drag_card_active(gc) && bar && bar->mon) {
+			struct wlr_box card = gc->drag_card_geom;
+			struct wlr_box b = bar->geom;
+			bool upper =
+				b.y + b.height / 2 < bar->mon->m.y + bar->mon->m.height / 2;
+			if (upper && card.y < b.y + b.height + 6)
+				card.y = b.y + b.height + 6;
+			else if (!upper && card.y + card.height > b.y - 6)
+				card.y = b.y - 6 - card.height;
+			if (card.y != gc->drag_card_geom.y)
+				client_drag_card_update(gc, &card);
+		}
+		traditional_hide_previews(NULL);
+		pointer_group_drop_cancel();
+		if (server.drop_client) {
+			server.drop_client->enable_drop_area_draw = false;
+			client_set_drop_area(server.drop_client);
+			server.drop_client = NULL;
+		}
+		if (server.seat->pointer_state.focused_surface != surface)
+			mango_seat_pointer_notify_enter(server.seat, surface, sx, sy);
+		mango_seat_pointer_notify_motion(server.seat, time, sx, sy);
+		mango_seat_pointer_notify_frame(server.seat);
+		server.drag_over_bar = true;
+	} else if (server.drag_over_bar) {
+		mango_seat_pointer_notify_clear_focus(server.seat);
+		mango_seat_pointer_notify_frame(server.seat);
+		server.drag_over_bar = false;
+	}
+}
+
+/*
+ * Gimbal (O4a): a window move released over a bar. The window goes back to
+ * where it was when the move began (tags, geometry, floating, maximize,
+ * fullscreen, `traditional` zone); then, if the bar named a target tag, it
+ * is sent there on the bar's monitor and the view stays where it is.
+ */
+static bool pointer_end_move_on_bar(void) {
+	Client *gc = server.grab_client;
+	if (!gc || server.cursor_mode != CurMove || !server.grab_restore.valid)
+		return false;
+	typeof(server.grab_restore) snap = server.grab_restore;
+	uint32_t target_tag = server.drag_target_tag;
+	Monitor *target_mon = server.drag_target_mon;
+
+	client_drag_card_cancel(gc);
+	pointer_group_drop_cancel();
+	traditional_hide_previews(NULL);
+	server.grab_group_whole = false;
+	server.grab_unmaximize_pending = false;
+	server.grab_is_border_resize = false;
+	server.grab_was_maximized = false;
+	server.grab_trad_split = TRAD_SPLIT_NONE;
+	server.grab_trad_unsnap_zone = 0;
+	server.grab_trad_origin = false;
+	server.grab_wsov_handin = false;
+	server.cursor_mode = CurNormal;
+	server.grab_client = NULL;
+	server.grab_button = 0;
+	server.start_drag_window = false;
+	server.drop_to_group = false;
+	server.group_bar_drag_pending = false;
+	server.group_bar_drag_client = NULL;
+	if (server.drop_client) {
+		server.drop_client->enable_drop_area_draw = false;
+		client_set_drop_area(server.drop_client);
+		server.drop_client = NULL;
+	}
+	gc->drag_to_tile = false;
+	gc->drag_from_bar = false;
+	gc->drag_state_saved = false;
+	gc->drag_was_fullscreen = false;
+	gc->drag_was_maximizescreen = false;
+	pointer_drag_ended();
+
+	if (gc->mon && !gc->iskilling) {
+		Monitor *old_mon = gc->mon;
+		if (gc->tags != snap.tags) {
+			gc->tags = snap.tags;
+			client_reparent_group(gc);
+		}
+		if (gc->isfloating != snap.isfloating)
+			client_set_floating(gc, snap.isfloating, false);
+		gc->float_geom = snap.float_geom;
+		gc->trad_float_geom = snap.trad_float_geom;
+		gc->trad_zone = snap.trad_zone;
+		gc->trad_floated = snap.trad_floated;
+		gc->iscustomsize = snap.iscustomsize;
+		if (snap.isfloating && !snap.ismaximizescreen && !snap.isfullscreen)
+			resize(gc, snap.geom, (ResizeOpts){.interact = 0});
+		if (snap.ismaximizescreen && !gc->ismaximizescreen)
+			client_set_maximize_screen(gc, 1, false);
+		if (snap.isfullscreen && !gc->isfullscreen)
+			client_set_fullscreen(gc, 1, false);
+
+		uint32_t bit = target_tag >= 1 && target_tag <= (uint32_t)config.tag_num
+						   ? 1u << (target_tag - 1)
+						   : 0;
+		if (bit && target_mon && target_mon->wlr_output &&
+			target_mon->wlr_output->enabled) {
+			if (target_mon == old_mon) {
+				gc->tags = bit;
+				client_reparent_group(gc);
+			} else {
+				client_set_monitor_adapted(gc, target_mon, bit, false);
+				arrange(target_mon, false, false);
+			}
+			client_focus(client_focus_top(server.selected_monitor), 1);
+		}
+		arrange(old_mon, false, false);
+	}
+	mango_seat_pointer_clear_focus(server.seat);
+	pointer_process_motion(0, NULL, 0, 0, 0, 0);
 	return true;
 }
 
@@ -1287,6 +1493,8 @@ void pointer_end_grab_client(bool follow_pointer) {
 	if (!gc || server.session_locked || server.cursor_mode == CurNormal ||
 		server.cursor_mode == CurPressed)
 		return;
+	if (move_grab)
+		pointer_drag_ended();
 
 	moved = server.cursor->x != server.grab_pointer_x ||
 			server.cursor->y != server.grab_pointer_y;
@@ -2037,6 +2245,8 @@ void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
 		/* Move the card (or the window itself) under the pointer. */
 		client_drag_move(server.grab_client, server.cursor->x,
 						 server.cursor->y, wsov_drop_target);
+		if (!wsov_drop_target)
+			pointer_drag_bar_hover(time);
 		return;
 	} else if (server.cursor_mode == CurResize) {
 		if (server.grab_trad_split != TRAD_SPLIT_NONE) {
@@ -2118,6 +2328,8 @@ void handle_cursor_motion(struct wl_listener *listener, void *data) {
 	pointer_process_motion(event->time_msec, &event->pointer->base,
 						   event->delta_x, event->delta_y, event->unaccel_dx,
 						   event->unaccel_dy);
+	/* Gimbal (O4a): a tag preview goes once the pointer leaves its bar. */
+	tag_preview_pointer_motion();
 	toggle_hotarea(server.cursor->x, server.cursor->y);
 	cursor_shake_motion(event->time_msec, event->delta_x, event->delta_y);
 }
@@ -2380,6 +2592,10 @@ bool pointer_process_button_press(struct wlr_pointer_button_event *event) {
 	bool wsov_active = workspace_overview_pointer_is_pressed() ||
 					   workspace_overview_is_active_on(pointer_mon);
 
+	/* Gimbal (O4a): any press hides a bar's tag preview. */
+	if (event->state == WL_POINTER_BUTTON_STATE_PRESSED)
+		tag_preview_hide();
+
 	switch (event->state) {
 	case WL_POINTER_BUTTON_STATE_PRESSED:
 		/* An interactive move/resize owns the pointer until its initiating
@@ -2612,6 +2828,15 @@ bool pointer_process_button_press(struct wlr_pointer_button_event *event) {
 			return true;
 		route_to_wsov_layer = wsov_direct_layer_pointer_pressed;
 		wsov_direct_layer_pointer_pressed = false;
+		/* Gimbal (O4a): a move released over a bar: back where it was, or
+		 * to the tag the bar named. */
+		if (server.cursor_mode == CurMove && server.grab_client &&
+			!workspace_overview_is_active_on(
+				monitor_at_point(server.cursor->x, server.cursor->y)) &&
+			pointer_bar_layer_at(server.cursor->x, server.cursor->y, NULL, NULL,
+								 NULL, NULL) &&
+			pointer_end_move_on_bar())
+			return true;
 		if (server.cursor_mode == CurMove && server.grab_client &&
 			workspace_overview_handle_normal_drag_release(
 				server.grab_client, server.cursor->x, server.cursor->y))

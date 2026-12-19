@@ -52,6 +52,10 @@ int32_t set_proportion(const Arg *arg);
 int32_t switch_proportion_preset(const Arg *arg);
 int32_t zoom(const Arg *arg);
 int32_t tag_silent(const Arg *arg);
+/* Gimbal (O4a): a bar names where the window being moved goes / shows a
+ * tag's preview. */
+int32_t drag_target(const Arg *arg);
+int32_t tag_preview(const Arg *arg);
 int32_t tag_to_left(const Arg *arg);
 int32_t tag_to_right(const Arg *arg);
 int32_t tag_cross_monitor(const Arg *arg);

@@ -6,6 +6,7 @@
 #include "mango/common/server.h"
 #include "mango/common/util.h"
 #include "mango/dispatch/bind.h"
+#include "mango/draw/tag-preview.h"
 #include "mango/draw/title-message-bar.h"
 #include "mango/ext-protocol/ext-workspace.h"
 #include "mango/ext-protocol/foreign-toplevel.h"
@@ -930,6 +931,7 @@ void handle_output_destroy(struct wl_listener *listener, void *data) {
 	m->scene_output = NULL;
 
 	workspace_overview_monitor_destroy(m);
+	tag_preview_monitor_destroy(m); /* Gimbal (O4a) */
 
 	Client *c, *ctmp;
 	wl_list_for_each_safe(c, ctmp, &server.fadeout_clients, fadeout_link) {

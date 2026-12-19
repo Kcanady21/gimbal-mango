@@ -107,6 +107,8 @@ struct Monitor {
 	struct wlr_color_transform
 		*icc_transform; /* ICC transform loaded from the ICC file. */
 	char icc_path[PATH_MAX];
+	/* Gimbal (O4a): one small picture per tag for bar previews. */
+	struct wlr_buffer *tag_snapshot[32];
 };
 
 struct Pertag {

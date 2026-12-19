@@ -629,6 +629,12 @@ FuncType parse_func_name(char *func_name, Arg *arg, char *arg_value,
 	} else if (strcmp(func_name, "tagsilent") == 0) {
 		func = tag_silent;
 		(*arg).ui = parse_tag_mask(arg_value);
+	} else if (strcmp(func_name, "dragtarget") == 0) {
+		func = drag_target;
+		(*arg).ui = (uint32_t)atoi(arg_value);
+	} else if (strcmp(func_name, "tagpreview") == 0) {
+		func = tag_preview;
+		(*arg).ui = (uint32_t)atoi(arg_value);
 	} else if (strcmp(func_name, "tagtoleft") == 0) {
 		func = tag_to_left;
 		(*arg).i = atoi(arg_value);

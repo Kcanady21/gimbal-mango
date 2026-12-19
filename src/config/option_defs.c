@@ -646,6 +646,10 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 		config->workspace_overview_occupied_keep_seen_tags = atoi(value);
 	} else if (strcmp(key, "workspace_overview_all_monitors") == 0) {
 		config->workspace_overview_all_monitors = atoi(value);
+	} else if (strcmp(key, "tag_preview") == 0) {
+		config->tag_preview = atoi(value);
+	} else if (strcmp(key, "tag_preview_scale") == 0) {
+		config->tag_preview_scale = atof(value);
 	} else if (strcmp(key, "workspace_overview_scroll_direction") == 0) {
 		config->workspace_overview_scroll_direction =
 			strcmp(value, "vertical") == 0
@@ -2746,6 +2750,8 @@ void set_value_default() {
 	config.workspace_overview_drag_threshold = 5;
 	config.workspace_overview_occupied_keep_seen_tags = 1;
 	config.workspace_overview_all_monitors = 1;
+	config.tag_preview = 1;
+	config.tag_preview_scale = 0.25f;
 	config.workspace_overview_scroll_direction =
 		WORKSPACE_OVERVIEW_SCROLL_VERTICAL;
 	config.workspace_overview_scroll_ratio = 0.8f;
@@ -3055,6 +3061,9 @@ void override_config(void) {
 		CLAMP_INT(config.workspace_overview_occupied_keep_seen_tags, 0, 1);
 	config.workspace_overview_all_monitors =
 		CLAMP_INT(config.workspace_overview_all_monitors, 0, 1);
+	config.tag_preview = CLAMP_INT(config.tag_preview, 0, 1);
+	config.tag_preview_scale =
+		CLAMP_FLOAT(config.tag_preview_scale, 0.1f, 0.5f);
 	config.workspace_overview_scroll_ratio =
 		CLAMP_FLOAT(config.workspace_overview_scroll_ratio, 0.1f, 1.0f);
 	config.workspace_overview_drag_scroll_speed =
