@@ -1166,6 +1166,8 @@ bool pointer_begin_move_resize(Client *gc, uint32_t mode, double x, double y,
 		return false;
 	}
 
+	server.grab_wsov_handin = false;
+
 	/* Gimbal: a maximized window keeps its maximize state across the drag
 	 * (below); upstream's prepare/restore handles a tiled fullscreen one. */
 	if (mode == CurMove && (!gc->ismaximizescreen || gc->isfullscreen))
@@ -1293,6 +1295,10 @@ void pointer_end_grab_client(bool follow_pointer) {
 	pointer_group_drop_cancel();
 	server.grab_group_whole = false;
 	server.grab_unmaximize_pending = false;
+	/* Gimbal (O3): closing an overview mid-drag focused that workspace's
+	 * top window; the window being dropped gets the focus back below. */
+	bool handed_in = server.grab_wsov_handin;
+	server.grab_wsov_handin = false;
 	/* A plain click on a resize border must not snap the window; every other
 	 * grab keeps snapping as before, even when the pointer never moved. */
 	border_resize = server.grab_is_border_resize;
@@ -1453,6 +1459,8 @@ void pointer_end_grab_client(bool follow_pointer) {
 	}
 	gc->drag_to_tile = false;
 	gc->drag_from_bar = false;
+	if (handed_in && !gc->iskilling && gc->mon && VISIBLEON(gc, gc->mon))
+		client_focus(gc, 1);
 	if (gc->group_bar_shown) {
 		client_group_bar_schedule_hide(gc);
 	}
@@ -1461,6 +1469,41 @@ void pointer_end_grab_client(bool follow_pointer) {
 		client_set_drop_area(server.drop_client);
 		server.drop_client = NULL;
 	}
+}
+
+static void group_drop_unmaximize(Client *c);
+
+/*
+ * Gimbal (O3): the workspace overview was opened while a window is being
+ * moved. Make sure the drag is on a card (a maximized grab un-maximizes now,
+ * as its first motion would), keep the card above the overview, keep the
+ * grab cursor and show the drop target at once.
+ */
+void pointer_wsov_handin(void) {
+	Client *gc = server.grab_client;
+	if (!gc || server.cursor_mode != CurMove)
+		return;
+	server.grab_wsov_handin = true;
+	if (server.grab_unmaximize_pending)
+		group_drop_unmaximize(gc);
+	if (traditional_drag_unsnap_pending())
+		traditional_drag_unsnap(gc, server.cursor->x, server.cursor->y);
+	if (!client_drag_card_active(gc)) {
+		struct wlr_box card = gc->geom;
+		card.x = (int32_t)round(server.cursor->x) - server.grab_offset_x;
+		card.y = (int32_t)round(server.cursor->y) - server.grab_offset_y;
+		client_drag_card_begin(gc, &card);
+	}
+	pointer_group_drop_cancel();
+	traditional_hide_previews(NULL);
+	if (server.drop_client) {
+		server.drop_client->enable_drop_area_draw = false;
+		client_set_drop_area(server.drop_client);
+		server.drop_client = NULL;
+	}
+	if (!server.cursor_hidden)
+		wlr_cursor_set_xcursor(server.cursor, server.cursor_manager, "grab");
+	client_drag_move(gc, server.cursor->x, server.cursor->y, true);
 }
 
 /* The window under the dragged one, ignoring the drag itself. Whether the
@@ -1982,7 +2025,9 @@ void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
 				server.grab_client->drag_to_tile ||
 				server.grab_was_maximized;
 			traditional_hide_previews(pm);
-			if (preview_ok && pm && traditional_is_active(pm))
+			/* Gimbal (O3): no zone preview under a workspace overview. */
+			if (preview_ok && pm && traditional_is_active(pm) &&
+				!wsov_drop_target)
 				traditional_show_preview(
 					pm, traditional_zone_at(pm, server.cursor->x,
 											server.cursor->y));

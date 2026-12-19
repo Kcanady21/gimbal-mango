@@ -775,25 +775,33 @@ static bool wsov_take_normal_drag_to_monitor(Client *c, double x, double y) {
 	uint32_t target_bit = wsov_tag_bit(target_tag);
 	bool was_fullscreen = c->drag_was_fullscreen;
 	bool was_maximizescreen = c->drag_was_maximizescreen;
-	if (!oldmon || oldmon == wsov.mon || !target_bit)
+	/* Gimbal (O3): a drag handed to the overview on its own monitor drops
+	 * there too; upstream only took drags coming from another monitor. */
+	bool same_monitor = oldmon == wsov.mon;
+	bool handin = server.grab_wsov_handin;
+	if (!oldmon || !target_bit || (same_monitor && !handin))
 		return false;
 
 	client_drag_cancel_wsov_handoff(c);
-	if (oldmon->sel == c)
-		oldmon->sel = NULL;
-	if (oldmon->prevsel == c)
-		oldmon->prevsel = NULL;
+	if (!same_monitor) {
+		if (oldmon->sel == c)
+			oldmon->sel = NULL;
+		if (oldmon->prevsel == c)
+			oldmon->prevsel = NULL;
+	}
 
 	c->mon = wsov.mon;
 	c->tags = target_bit;
-	client_update_oldmonname_record(c, wsov.mon);
+	if (!same_monitor)
+		client_update_oldmonname_record(c, wsov.mon);
 	tag_ratio_state_seed_client(c);
 	client_reparent_group(c);
 	c->wsov_hidden = true;
 	client_update_visibility(c);
 	c->animation.current = c->animainit_geom = c->current = c->pending =
 		c->geom;
-	arrange(oldmon, false, false);
+	if (!same_monitor)
+		arrange(oldmon, false, false);
 
 	wsov.pressed = true;
 	wsov.moved = true;
@@ -818,6 +826,32 @@ static bool wsov_take_normal_drag_to_monitor(Client *c, double x, double y) {
 	wsov.drag_was_fullscreen = was_fullscreen;
 	wsov.drag_was_maximizescreen = was_maximizescreen;
 
+	if (handin) {
+		/* Gimbal (O3): the card was full size, not a preview. Place the
+		 * window as if a preview of its size, scaled to the workspace, had
+		 * been dropped centred under the pointer. */
+		struct wlr_box cell_box = wsov_cell_layout_box(drop_cell);
+		double cell_w = MANGO_MAX(1, cell_box.width - 2 * wsov_border_width());
+		double cell_h = MANGO_MAX(1, cell_box.height - 2 * wsov_border_width());
+		int width = c->float_geom.width > 0 ? c->float_geom.width : card.width;
+		int height =
+			c->float_geom.height > 0 ? c->float_geom.height : card.height;
+		int preview_w = MANGO_MAX(
+			1, (int)lround(width * cell_w / MANGO_MAX(1, wsov.mon->m.width)));
+		int preview_h = MANGO_MAX(
+			1, (int)lround(height * cell_h / MANGO_MAX(1, wsov.mon->m.height)));
+		int preview_x = (int)lround(x - wsov.mon->m.x) - preview_w / 2;
+		int preview_y = (int)lround(y - wsov.mon->m.y) - preview_h / 2;
+		/* Keep the whole window inside the workspace it lands on. */
+		int min_x = cell_box.x + wsov_border_width();
+		int min_y = cell_box.y + wsov_border_width();
+		int max_x = min_x + (int)cell_w - preview_w;
+		int max_y = min_y + (int)cell_h - preview_h;
+		wsov.drag_preview_x = MANGO_MAX(min_x, MANGO_MIN(preview_x, max_x));
+		wsov.drag_preview_y = MANGO_MAX(min_y, MANGO_MIN(preview_y, max_y));
+		wsov.drag_width = preview_w;
+		wsov.drag_height = preview_h;
+	}
 	wsov_capture_cell_items(drop_cell);
 	wsov_position_cell_items(drop_cell);
 	set_selected_monitor(wsov.mon);
@@ -827,6 +861,24 @@ static bool wsov_take_normal_drag_to_monitor(Client *c, double x, double y) {
 	if (!was_floating) {
 		c->float_geom = float_backup;
 		c->float_geom = client_center_geometry(c, c->mon, c->float_geom, 0, 0);
+	}
+	/* Gimbal (O3): a window that lands floating stays on its monitor. */
+	if (handin && c->mon && c->isfloating && !c->ismaximizescreen &&
+		!c->isfullscreen) {
+		struct wlr_box box = c->geom;
+		struct wlr_box area = c->mon->m;
+		if (box.width > area.width)
+			box.width = area.width;
+		if (box.height > area.height)
+			box.height = area.height;
+		box.x = MANGO_MAX(area.x,
+						  MANGO_MIN(box.x, area.x + area.width - box.width));
+		box.y = MANGO_MAX(area.y,
+						  MANGO_MIN(box.y, area.y + area.height - box.height));
+		if (!wlr_box_equal(&box, &c->geom)) {
+			c->float_geom = box;
+			resize(c, box, (ResizeOpts){.interact = 0});
+		}
 	}
 	return true;
 }

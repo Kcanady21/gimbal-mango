@@ -118,6 +118,19 @@ Client *wsov_item_focus_client(const struct wsov_item *item) {
 	return item->group_front ? item->group_front : item->client;
 }
 
+/* Gimbal (O3): a window moved by a pointer grab rides its drag card above
+ * the overview; it isn't drawn in a preview as well. A grouped one takes its
+ * group with it. */
+static bool wsov_grab_hides_client(Client *c) {
+	Client *grab = server.grab_client;
+	if (!c || !grab || server.cursor_mode != CurMove)
+		return false;
+	if (c == grab)
+		return true;
+	return client_is_group_member(c) && client_is_group_member(grab) &&
+		   client_group_head(c) == client_group_head(grab);
+}
+
 /* A parked member can be drawn when it is alive and still has a mapped
  * surface; one being unmapped is marked iskilling before the group lets go. */
 static bool wsov_group_member_drawable(Client *c) {
@@ -244,7 +257,7 @@ void wsov_capture_cell_items(struct wsov_cell *cell) {
 	cell->item_count = 0;
 	Client *c;
 	wl_list_for_each_reverse(c, &server.focus_stack, flink) {
-		if (!wsov_client_on_tag(c, cell->tag))
+		if (!wsov_client_on_tag(c, cell->tag) || wsov_grab_hides_client(c))
 			continue;
 		wsov_item_add(cell, c);
 		int front_index = cell->item_count - 1;
@@ -414,7 +427,8 @@ void wsov_capture_cell_bars(struct wsov_cell *cell) {
 					}
 				}
 			}
-			if (group_anchor && !wsov_drag_hides_group(cell, group_head)) {
+			if (group_anchor && !wsov_drag_hides_group(cell, group_head) &&
+				!wsov_grab_hides_client(group_anchor)) {
 				/* Arrange does not render decorations. Recalculate the group
 				 * strip against this tag's arranged geometry before taking the
 				 * snapshots, including members that are parked from
@@ -444,6 +458,7 @@ void wsov_capture_cell_bars(struct wsov_cell *cell) {
 				MangoBarDecoration *bar = cur->tab_bar;
 				Client *owner = bar ? bar->node_data : NULL;
 				if (bar && bar->scene->node.enabled && owner &&
+					!wsov_grab_hides_client(owner) &&
 					(owner->isglobal ||
 					 (owner->tags & wsov_tag_bit(cell->tag))))
 					wsov_capture_bar(cell, cur->tab_bar);

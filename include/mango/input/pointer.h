@@ -75,6 +75,8 @@ bool pointer_begin_move_resize(Client *gc, uint32_t mode, double x, double y,
 							   uint32_t edge);
 void pointer_end_grab_client(bool follow_pointer);
 void pointer_group_drop_cancel(void);
+/* Gimbal (O3): the workspace overview opened during a move grab. */
+void pointer_wsov_handin(void);
 void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
 							double dx, double dy, double dx_unaccel,
 							double dy_unaccel);
