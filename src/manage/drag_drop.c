@@ -747,6 +747,10 @@ void client_drag_cancel_wsov_handoff(Client *c) {
 	server.drop_to_group = false;
 	server.group_bar_drag_pending = false;
 	server.group_bar_drag_client = NULL;
+	/* Gimbal (O3): the grab is over; nothing to put back any more. */
+	server.grab_wsov_handin = false;
+	server.grab_unmaximize_pending = false;
+	server.grab_was_maximized = false;
 	c->drag_state_saved = false;
 	c->drag_was_fullscreen = false;
 	c->drag_was_maximizescreen = false;
