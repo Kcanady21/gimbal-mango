@@ -1666,6 +1666,7 @@ int32_t drag_target(const Arg *arg) {
 		return 0;
 	server.drag_target_tag = m ? tag : 0;
 	server.drag_target_mon = m;
+	pointer_drag_bar_target_step_aside();
 	if (client_drag_card_active(c))
 		client_drag_card_layout(c);
 	printstatus(IPC_WATCH_DRAG);

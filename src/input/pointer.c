@@ -1354,10 +1354,24 @@ static bool pointer_bar_layer_at(double x, double y,
 	return false;
 }
 
+/* Gimbal (O4a r1): a bar named a target tag. Window previews that would
+ * mean another drop step aside; without a target the bar strip is ordinary
+ * screen, so `traditional`'s top zones (under the bar) keep working. */
+void pointer_drag_bar_target_step_aside(void) {
+	if (!server.drag_target_tag)
+		return;
+	traditional_hide_previews(NULL);
+	pointer_group_drop_cancel();
+	if (server.drop_client) {
+		server.drop_client->enable_drop_area_draw = false;
+		client_set_drop_area(server.drop_client);
+		server.drop_client = NULL;
+	}
+}
+
 /* Gimbal (O4a): while a window is moved, the bar under the pointer gets
  * enter/motion (never buttons: the press belongs to the move), so it can
- * name a drop target. Window previews that would mean another drop step
- * aside while the pointer is on the bar. */
+ * name a drop target. */
 static void pointer_drag_bar_hover(uint32_t time) {
 	struct wlr_surface *surface = NULL;
 	double sx = 0, sy = 0;
@@ -1379,13 +1393,7 @@ static void pointer_drag_bar_hover(uint32_t time) {
 			if (card.y != gc->drag_card_geom.y)
 				client_drag_card_update(gc, &card);
 		}
-		traditional_hide_previews(NULL);
-		pointer_group_drop_cancel();
-		if (server.drop_client) {
-			server.drop_client->enable_drop_area_draw = false;
-			client_set_drop_area(server.drop_client);
-			server.drop_client = NULL;
-		}
+		pointer_drag_bar_target_step_aside();
 		if (server.seat->pointer_state.focused_surface != surface)
 			mango_seat_pointer_notify_enter(server.seat, surface, sx, sy);
 		mango_seat_pointer_notify_motion(server.seat, time, sx, sy);
@@ -2828,9 +2836,11 @@ bool pointer_process_button_press(struct wlr_pointer_button_event *event) {
 			return true;
 		route_to_wsov_layer = wsov_direct_layer_pointer_pressed;
 		wsov_direct_layer_pointer_pressed = false;
-		/* Gimbal (O4a): a move released over a bar: back where it was, or
-		 * to the tag the bar named. */
+		/* Gimbal (O4a r1): a move released on a bar's workspace number
+		 * goes to that tag. Anywhere else on the bar it is a normal drop
+		 * (a `traditional` top zone sits under the bar). */
 		if (server.cursor_mode == CurMove && server.grab_client &&
+			server.drag_target_tag &&
 			!workspace_overview_is_active_on(
 				monitor_at_point(server.cursor->x, server.cursor->y)) &&
 			pointer_bar_layer_at(server.cursor->x, server.cursor->y, NULL, NULL,
