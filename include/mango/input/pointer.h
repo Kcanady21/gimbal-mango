@@ -79,6 +79,7 @@ void pointer_group_drop_cancel(void);
 void pointer_wsov_handin(void);
 /* Gimbal (O4a): a window move ended. */
 void pointer_drag_ended(void);
+void pointer_drag_bar_target_step_aside(void);
 void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
 							double dx, double dy, double dx_unaccel,
 							double dy_unaccel);
