@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <wayland-server-core.h>
+#include <wlr/types/wlr_security_context_v1.h>
 #include <wlr/util/box.h>
 
 /* Tag masks */
@@ -75,6 +76,9 @@ struct MangoServer {
 	struct wlr_pointer_gestures_v1 *pointer_gestures;
 	struct wlr_drm_lease_v1_manager *drm_lease_manager;
 	struct mango_print_status_manager *print_status_manager;
+
+	/* S1: room app isolation. */
+	struct wlr_security_context_manager_v1 *room_manager;
 
 	/* Pointer / cursor */
 	struct wlr_cursor *cursor;

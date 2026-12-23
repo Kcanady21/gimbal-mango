@@ -27,6 +27,7 @@
 #include "mango/layout/arrange.h"
 #include "mango/manage/misc.h"
 #include "mango/manage/monitor.h"
+#include "mango/manage/room.h"
 #include "wlr/util/box.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -525,6 +526,15 @@ void setup(void) {
 	server.display = wl_display_create();
 
 	wl_display_set_default_max_buffer_size(server.display, 1024 * 1024);
+
+	/* S1: create the security context manager before setting the global
+	 * filter, so the filter can look up marked clients. */
+	server.room_manager = wlr_security_context_manager_v1_create(server.display);
+	if (!server.room_manager) {
+		mango_error(true, WLR_ERROR,
+					"Failed to create security context manager; rooms disabled");
+	}
+
 	wl_display_set_global_filter(server.display, mango_global_filter, NULL);
 
 	server.event_loop = wl_display_get_event_loop(server.display);
