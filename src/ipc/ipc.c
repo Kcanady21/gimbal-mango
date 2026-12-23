@@ -10,6 +10,7 @@
 #include "mango/manage/client.h"
 #include "mango/manage/layer.h"
 #include "mango/manage/monitor.h"
+#include "mango/manage/room.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <libinput.h>
@@ -283,6 +284,8 @@ void ipc_notify_device_event(struct wlr_input_device *dev) {
 void ipc_remove_watch_client(struct ipc_watch_client *wc) {
 	if (wc->type == IPC_WATCH_DEVICE)
 		ipc_device_watch_count--;
+	if (wc->type == IPC_WATCH_ROOMS)
+		ipc_notify_rooms_unsubscribe(wc->fd);
 	wl_list_remove(&wc->link);
 	wl_event_source_remove(wc->source);
 	close(wc->fd);
@@ -1082,6 +1085,8 @@ bool handle_watch_command(int fd, const char *cmd,
 		type = IPC_WATCH_KEYMODE;
 	} else if (strcmp(cmd, "watch drag") == 0) {
 		type = IPC_WATCH_DRAG;
+	} else if (strcmp(cmd, "watch rooms") == 0) {
+		type = IPC_WATCH_ROOMS;
 	} else if (strcmp(cmd, "watch keyboardlayout") == 0) {
 		type = IPC_WATCH_KB_LAYOUT;
 	} else if (strcmp(cmd, "watch last_open_surface") == 0 ||
@@ -1207,6 +1212,11 @@ bool handle_watch_command(int fd, const char *cmd,
 		cJSON_AddStringToObject(json, "layout", ipc_get_layout_str());
 		break;
 	}
+	case IPC_WATCH_ROOMS:
+		/* The initial {"rooms":true} is sent by room_watch_subscribe,
+		 * which also registers the fd. */
+		ipc_notify_rooms_subscribe(fd);
+		break;
 	default:
 		break;
 	}
@@ -1427,6 +1437,12 @@ void ipc_notify_kb_layout(void) {
 	if (json_str)
 		free(json_str);
 }
+
+/* ---------- S1: rooms watch ---------- */
+
+void ipc_notify_rooms_subscribe(int fd) { room_watch_subscribe(fd); }
+
+void ipc_notify_rooms_unsubscribe(int fd) { room_watch_unsubscribe(fd); }
 
 /* ---------- Init & cleanup ---------- */
 

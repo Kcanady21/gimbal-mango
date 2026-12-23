@@ -22,6 +22,9 @@ enum ipc_watch_type {
 	IPC_WATCH_DEVICE = 1 << 10,
 	/* Gimbal (O4a): a window move started, ended or got a bar target. */
 	IPC_WATCH_DRAG = 1 << 11,
+	/* S1: a room app used a group (Recording) or had a clipboard read
+	 * refused (On). */
+	IPC_WATCH_ROOMS = 1 << 12,
 };
 
 #define IPC_WATCH_ARRANGGE                                                     \
@@ -73,6 +76,9 @@ void ipc_notify_keymode(void);
 cJSON *build_drag_json(void);
 void ipc_notify_drag(void);
 void ipc_notify_kb_layout(void);
+/* S1: rooms watch. */
+void ipc_notify_rooms_subscribe(int fd);
+void ipc_notify_rooms_unsubscribe(int fd);
 /* ---------- Watch mode support ---------- */
 void ipc_notify_json_to_fd(int fd, cJSON *json);
 
