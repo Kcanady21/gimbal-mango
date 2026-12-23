@@ -564,16 +564,17 @@ static bool front_by_process(struct wlr_surface *front,
 
 /* F3: the one-second allowance. Remember what was in front (its words and
  * process, not a pointer) and when it lost the keyboard; the seat's
- * keyboard_state.events.focus_change says when. */
+ * keyboard_state.events.focus_change says when. Two slots: [0] is the
+ * current front window, [1] is the previous one (recently lost). */
 struct RoomFrontMemory {
 	bool valid;
 	char engine[128];
 	char app[128];
 	pid_t pid;
-	uint32_t lost_at_ms;
+	uint32_t lost_at_ms; /* 0 = still in front */
 };
 
-static struct RoomFrontMemory room_front_mem[1];
+static struct RoomFrontMemory room_front_mem[2];
 static struct wl_listener room_focus_listener;
 static bool room_focus_listener_added = false;
 
@@ -583,24 +584,11 @@ static uint32_t now_ms(void) {
 	return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
-static void room_on_focus_change(struct wl_listener *listener, void *data) {
-	struct wlr_seat *seat = server.seat;
-	if (!seat)
-		return;
-	struct wlr_surface *front = seat->keyboard_state.focused_surface;
-	struct RoomFrontMemory *mem = &room_front_mem[0];
-	if (!front) {
-		/* Lost the keyboard: remember what was in front and when. */
-		mem->valid = false;
-		mem->lost_at_ms = now_ms();
-		return;
-	}
-	struct wl_client *fc = wl_resource_get_client(front->resource);
-	if (!fc)
-		return;
+static void room_front_mem_set(struct RoomFrontMemory *mem,
+							   struct wl_client *fc, uint32_t lost_at) {
 	const struct wlr_security_context_v1_state *who = room_lookup_mark(fc);
 	mem->valid = true;
-	mem->lost_at_ms = 0;
+	mem->lost_at_ms = lost_at;
 	if (who && who->sandbox_engine && who->app_id) {
 		snprintf(mem->engine, sizeof(mem->engine), "%s", who->sandbox_engine);
 		snprintf(mem->app, sizeof(mem->app), "%s", who->app_id);
@@ -613,6 +601,34 @@ static void room_on_focus_change(struct wl_listener *listener, void *data) {
 	mem->pid = pid;
 }
 
+static void room_on_focus_change(struct wl_listener *listener, void *data) {
+	struct wlr_seat *seat = server.seat;
+	if (!seat)
+		return;
+	struct wlr_surface *front = seat->keyboard_state.focused_surface;
+	uint32_t now = now_ms();
+	if (!front) {
+		/* Lost the keyboard entirely: the current front (slot 0)
+		 * becomes the recently-lost one (slot 1). */
+		room_front_mem[1] = room_front_mem[0];
+		room_front_mem[1].lost_at_ms = now;
+		room_front_mem[0].valid = false;
+		room_front_mem[0].lost_at_ms = now;
+		return;
+	}
+	struct wl_client *fc = wl_resource_get_client(front->resource);
+	if (!fc)
+		return;
+	/* Focus moved from one window to another: the previous front
+	 * (slot 0) becomes the recently-lost one (slot 1), and the new
+	 * front goes into slot 0. */
+	if (room_front_mem[0].valid && room_front_mem[0].lost_at_ms == 0) {
+		room_front_mem[1] = room_front_mem[0];
+		room_front_mem[1].lost_at_ms = now;
+	}
+	room_front_mem_set(&room_front_mem[0], fc, 0);
+}
+
 static void room_ensure_focus_listener(void) {
 	if (room_focus_listener_added || !server.seat)
 		return;
@@ -623,31 +639,39 @@ static void room_ensure_focus_listener(void) {
 }
 
 /* True when the focused window was the asking room's own within the last
- * second (F3). */
+ * second (F3). Checks both the current front and the recently-lost one. */
 static bool front_within_last_second(struct wl_client *asking) {
 	room_ensure_focus_listener();
-	struct RoomFrontMemory *mem = &room_front_mem[0];
-	if (!mem->valid || mem->lost_at_ms == 0)
-		return false;
-	uint32_t now = now_ms();
-	if (now - mem->lost_at_ms > 1000)
-		return false;
-
 	const struct wlr_security_context_v1_state *who = room_lookup_mark(asking);
 	if (!who || !who->sandbox_engine || !who->app_id)
 		return false;
-	if (mem->engine[0] && strcmp(who->sandbox_engine, mem->engine) != 0)
-		return false;
-	if (mem->app[0] && strcmp(who->app_id, mem->app) != 0)
-		return false;
-	/* Process: the asking process descends from the remembered one. */
 	pid_t asking_pid = 0;
 	wl_client_get_credentials(asking, &asking_pid, NULL, NULL);
-	if (mem->pid > 0 && asking_pid > 0 &&
-		is_descendant_process(mem->pid, asking_pid))
-		return true;
-	/* Or the same room mark. */
-	return true;
+
+	uint32_t now = now_ms();
+	for (int i = 0; i < 2; i++) {
+		struct RoomFrontMemory *mem = &room_front_mem[i];
+		if (!mem->valid)
+			continue;
+		/* Slot 0 (current front) always counts; slot 1 (recently
+		 * lost) counts within one second. */
+		if (i == 1) {
+			if (mem->lost_at_ms == 0)
+				continue;
+			if (now - mem->lost_at_ms > 1000)
+				continue;
+		}
+		/* Same room mark? */
+		if (mem->engine[0] &&
+			strcmp(who->sandbox_engine, mem->engine) == 0 &&
+			mem->app[0] && strcmp(who->app_id, mem->app) == 0)
+			return true;
+		/* Same process (terminal case)? */
+		if (mem->pid > 0 && asking_pid > 0 &&
+			is_descendant_process(mem->pid, asking_pid))
+			return true;
+	}
+	return false;
 }
 
 /* The core rule: may this client read the clipboard right now? Returns
