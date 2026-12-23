@@ -1212,7 +1212,8 @@ bool handle_watch_command(int fd, const char *cmd,
 	}
 	case IPC_WATCH_ROOMS:
 		/* Send the initial {"rooms":true}. The watcher is already in
-		 * ipc_watch_clients (added below), so broadcasts reach it. */
+		 * ipc_watch_clients (added before this switch), so broadcasts
+		 * reach it. */
 		room_watch_subscribe(fd);
 		break;
 	default:

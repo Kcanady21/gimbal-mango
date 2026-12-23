@@ -6,7 +6,7 @@
  *    (the read is empty, as if nothing useful was copied). Copying is never
  *    refused.
  * 2. control_handle_set_selection() / control_handle_set_primary_selection():
- *    one call each — room_note_copy() notes who copied through the manager,
+ *    one call each — room_copied() notes who copied through the manager,
  *    for the "it put them there itself" rule.
  *
  * Everything else is as upstream wlroots 0.20.3.
@@ -274,17 +274,11 @@ static void offer_handle_receive(struct wl_client *client,
 
 	/* S1: clipboard rule. Refuse the read (empty) when the asking client
 	 * is a room app that may not read the clipboard right now. Copying is
-	 * never refused; only the read at the moment the app asks. */
+	 * never refused; only the read at the moment the app asks. The watch
+	 * report is emitted inside room_clipboard_read_allowed(), once per
+	 * client. */
 	bool is_primary = offer->is_primary;
 	if (!room_clipboard_read_allowed(client, is_primary)) {
-		/* Report the refused read to the rooms watch (On only; Recording
-		 * never refuses, and an ordinary paste is never reported). */
-		struct RoomPolicy *policy = room_policy_for_client(client);
-		if (policy && policy->marked && !policy->recording) {
-			room_watch_emit(policy->app ? policy->app : "",
-				policy->instance ? policy->instance : "",
-				"clipboard", true);
-		}
 		close(fd);
 		return;
 	}

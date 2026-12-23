@@ -591,6 +591,7 @@ static uint32_t now_ms(void) {
 }
 
 static void room_front_mem_set(struct RoomFrontMemory *mem,
+							   struct wlr_surface *front,
 							   struct wl_client *fc, uint32_t lost_at) {
 	const struct wlr_security_context_v1_state *who = room_lookup_mark(fc);
 	mem->valid = true;
@@ -602,8 +603,17 @@ static void room_front_mem_set(struct RoomFrontMemory *mem,
 		mem->engine[0] = '\0';
 		mem->app[0] = '\0';
 	}
+	/* F3: for an X11 window use the window's own pid (xsurface->pid),
+	 * not the Wayland client's credentials. */
 	pid_t pid = 0;
-	wl_client_get_credentials(fc, &pid, NULL, NULL);
+#ifdef XWAYLAND
+	struct wlr_xwayland_surface *xsurface =
+		wlr_xwayland_surface_try_from_wlr_surface(front);
+	if (xsurface)
+		pid = xsurface->pid;
+#endif
+	if (pid <= 0)
+		wl_client_get_credentials(fc, &pid, NULL, NULL);
 	mem->pid = pid;
 }
 
@@ -621,38 +631,39 @@ static void room_on_focus_change(struct wl_listener *listener, void *data) {
 		return;
 	struct wlr_surface *front = seat->keyboard_state.focused_surface;
 	uint32_t now = now_ms();
-	if (!front) {
-		/* Lost the keyboard entirely: the current front (slot 0)
-		 * becomes the recently-lost one (slot 1). */
-		room_front_mem[1] = room_front_mem[0];
-		room_front_mem[1].lost_at_ms = now;
+	/* Only rotate slot 0 into slot 1 when slot 0 actually holds a
+	 * valid window. Two consecutive NULL/layer focus events must not
+	 * overwrite the recently-lost window with an invalid one. */
+	bool rotate = room_front_mem[0].valid;
+	if (!front || !front_is_window(front)) {
+		if (rotate) {
+			room_front_mem[1] = room_front_mem[0];
+			room_front_mem[1].lost_at_ms = now;
+		}
 		room_front_mem[0].valid = false;
 		room_front_mem[0].lost_at_ms = now;
 		return;
 	}
-	/* F4: a layer surface (launcher overlay) is not a window; don't
-	 * remember it as "in front". */
-	if (!front_is_window(front)) {
-		room_front_mem[1] = room_front_mem[0];
-		room_front_mem[1].lost_at_ms = now;
-		room_front_mem[0].valid = false;
-		room_front_mem[0].lost_at_ms = now;
+	struct wl_resource *resource = front->resource;
+	if (!resource)
 		return;
-	}
-	struct wl_client *fc = wl_resource_get_client(front->resource);
+	struct wl_client *fc = wl_resource_get_client(resource);
 	if (!fc)
 		return;
 	/* Focus moved from one window to another: the previous front
 	 * (slot 0) becomes the recently-lost one (slot 1), and the new
 	 * front goes into slot 0. */
-	if (room_front_mem[0].valid && room_front_mem[0].lost_at_ms == 0) {
+	if (rotate && room_front_mem[0].lost_at_ms == 0) {
 		room_front_mem[1] = room_front_mem[0];
 		room_front_mem[1].lost_at_ms = now;
 	}
-	room_front_mem_set(&room_front_mem[0], fc, 0);
+	room_front_mem_set(&room_front_mem[0], front, fc, 0);
 }
 
-static void room_ensure_focus_listener(void) {
+/* Register the focus_change listener at seat setup, not lazily, so the
+ * first switch away is never missed (F3). Called from main.c after the
+ * seat is created. */
+void room_seat_setup(void) {
 	if (room_focus_listener_added || !server.seat)
 		return;
 	room_focus_listener_added = true;
@@ -662,9 +673,11 @@ static void room_ensure_focus_listener(void) {
 }
 
 /* True when the focused window was the asking room's own within the last
- * second (F3). Checks both the current front and the recently-lost one. */
+ * second (F3). Checks both the current front and the recently-lost one.
+ * Uses the room mark and process descent — not PID namespace (the test
+ * sandbox shares one namespace; only front_by_process() checks namespaces
+ * for X11 windows). */
 static bool front_within_last_second(struct wl_client *asking) {
-	room_ensure_focus_listener();
 	const struct wlr_security_context_v1_state *who = room_lookup_mark(asking);
 	if (!who || !who->sandbox_engine || !who->app_id)
 		return false;
@@ -725,13 +738,14 @@ static bool room_clipboard_rule(struct wl_client *asking,
 	bool recording = policy && policy->recording;
 	bool clipboard_allowed = policy && (policy->allow & ROOM_GROUP_CLIPBOARD);
 
+	/* Rules 1 and 2: focus and own-copy. These decide would_refuse. */
 	bool ok = false;
 
 	/* 1. Its own window is in front (has the keyboard), or was within the
 	 * last second (F3). Pasting always happens there. */
 	struct wlr_surface *front =
 		server.seat ? server.seat->keyboard_state.focused_surface : NULL;
-	if (front) {
+	if (front && front->resource) {
 		struct wl_client *fc = wl_resource_get_client(front->resource);
 		if (fc == asking || (fc && same_room_mark(asking, fc)) ||
 			front_by_process(front, asking)) {
@@ -745,26 +759,23 @@ static bool room_clipboard_rule(struct wl_client *asking,
 	if (!ok && copied_matches(asking, is_primary_selection))
 		ok = true;
 
-	/* 3. clipboard is allowed, or the room is in Recording. */
-	if (!ok && (clipboard_allowed || recording))
-		ok = true;
-
 	*would_refuse = !ok;
 
 	if (recording) {
 		/* F5: Recording blocks nothing, but report a would-be refusal
-		 * on the watch (blocked:false), once per client (F6). */
+		 * on the watch (blocked:false), once per client (F6). Compute
+		 * this BEFORE the recording shortcut forces the read through. */
 		if (!ok && policy &&
 			!(policy->usage_reported & ROOM_GROUP_CLIPBOARD)) {
 			policy->usage_reported |= ROOM_GROUP_CLIPBOARD;
 			room_watch_emit(policy->app ? policy->app : "",
 					policy->instance ? policy->instance : "",
 					"clipboard", false);
-			/* F7: drop the resource listener once both groups were
+			/* F7: drop the resource listener once BOTH groups were
 			 * seen. */
+			uint32_t both = ROOM_GROUP_TYPING | ROOM_GROUP_SCREEN;
 			if (policy->resource_listener &&
-				(policy->usage_reported & (ROOM_GROUP_TYPING |
-										   ROOM_GROUP_SCREEN))) {
+				(policy->usage_reported & both) == both) {
 				wl_list_remove(&policy->resource_listener->link);
 				free(policy->resource_listener);
 				policy->resource_listener = NULL;
@@ -773,9 +784,9 @@ static bool room_clipboard_rule(struct wl_client *asking,
 		return true; /* Recording gives the contents. */
 	}
 
-	if (ok && policy && (policy->allow & ROOM_GROUP_CLIPBOARD) == 0) {
-		/* Allowed by focus or own-copy; nothing to report for On. */
-	}
+	/* 3. clipboard is allowed. */
+	if (!ok && clipboard_allowed)
+		ok = true;
 
 	return ok;
 }
@@ -820,11 +831,11 @@ void room_note_resource_created(struct wl_client *client, const char *interface)
 			room_watch_emit(policy->app ? policy->app : "",
 					policy->instance ? policy->instance : "", used,
 					false);
-			/* F7: drop the resource listener once both groups were
+			/* F7: drop the resource listener once BOTH groups were
 			 * seen. */
+			uint32_t both = ROOM_GROUP_TYPING | ROOM_GROUP_SCREEN;
 			if (policy->resource_listener &&
-				(policy->usage_reported & (ROOM_GROUP_TYPING |
-										   ROOM_GROUP_SCREEN))) {
+				(policy->usage_reported & both) == both) {
 				wl_list_remove(&policy->resource_listener->link);
 				free(policy->resource_listener);
 				policy->resource_listener = NULL;

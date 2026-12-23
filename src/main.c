@@ -893,6 +893,9 @@ void setup(void) {
 
 	server.seat = wlr_seat_create(server.display, "seat0");
 	update_seat_capabilities();
+	/* S1: register the focus_change listener for the one-second clipboard
+	 * allowance, so the first switch away is never missed (F3). */
+	room_seat_setup();
 
 	wl_list_init(&server.last_cursor_surface_destroy_listener.link);
 	wl_signal_add(&server.seat->events.request_set_cursor,

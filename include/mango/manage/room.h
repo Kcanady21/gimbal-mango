@@ -148,4 +148,9 @@ void room_ext_data_control_device_v1_destroy(
  * because wlroots asserts the listener lists are empty. */
 void room_cleanup(void);
 
+/* Register the seat focus_change listener for the one-second allowance.
+ * Called from setup() in main.c after the seat is created, so the first
+ * switch away is never missed. */
+void room_seat_setup(void);
+
 #endif
