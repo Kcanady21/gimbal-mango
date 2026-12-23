@@ -515,8 +515,8 @@ static bool same_room_mark(struct wl_client *a, struct wl_client *b) {
 }
 
 /* F4: true when the asking process descends from the process of the window
- * in front. For an X11 window use the window's own pid (xsurface->pid),
- * not Xwayland's. Only a window counts, not a layer surface — use
+ * in front, or shares its PID namespace (for a room app's own X11 window).
+ * Only a window counts, not a layer surface — use
  * toplevel_from_wlr_surface() to tell them apart. */
 static bool front_by_process(struct wlr_surface *front,
 							 struct wl_client *asking) {
@@ -525,29 +525,34 @@ static bool front_by_process(struct wlr_surface *front,
 
 	/* Only a window counts, not a layer surface (F4). */
 	Client *c = NULL;
-	if (toplevel_from_wlr_surface(front, &c, NULL) < 0 || !c)
-		return false;
+	LayerSurface *l = NULL;
+	int32_t type = toplevel_from_wlr_surface(front, &c, &l);
+	if (type < 0 || !c)
+		return false; /* layer surface or unknown: not a window */
 
-	pid_t asking_pid = 0, front_pid = 0;
+	pid_t asking_pid = 0;
 	wl_client_get_credentials(asking, &asking_pid, NULL, NULL);
+	if (asking_pid <= 0)
+		return false;
 
 #ifdef XWAYLAND
 	struct wlr_xwayland_surface *xsurface =
 		wlr_xwayland_surface_try_from_wlr_surface(front);
 	if (xsurface) {
-		/* X11 window: use the window's own pid, not Xwayland's. */
-		front_pid = xsurface->pid;
-		if (front_pid <= 0 || asking_pid <= 0)
+		/* X11 window: use the window's own pid, not Xwayland's (F4). */
+		pid_t front_pid = xsurface->pid;
+		if (front_pid <= 0)
 			return false;
-		/* Same PID namespace (gimbal-room uses --unshare-pid). */
+		/* Same PID namespace (a room app's own X11 window)? */
 		char a[64], b[64], x[128] = {0}, y[128] = {0};
 		snprintf(a, sizeof(a), "/proc/%d/ns/pid", asking_pid);
 		snprintf(b, sizeof(b), "/proc/%d/ns/pid", front_pid);
-		if (readlink(a, x, sizeof(x) - 1) <= 0)
-			return false;
-		if (readlink(b, y, sizeof(y) - 1) <= 0)
-			return false;
-		return strcmp(x, y) == 0;
+		if (readlink(a, x, sizeof(x) - 1) > 0 &&
+			readlink(b, y, sizeof(y) - 1) > 0 && strcmp(x, y) == 0)
+			return true;
+		/* Or the asking process descends from the window's process
+		 * (a program running inside an X11 terminal). */
+		return is_descendant_process(front_pid, asking_pid) != 0;
 	}
 #endif
 
@@ -556,8 +561,9 @@ static bool front_by_process(struct wlr_surface *front,
 	struct wl_client *front_client = wl_resource_get_client(front->resource);
 	if (!front_client)
 		return false;
+	pid_t front_pid = 0;
 	wl_client_get_credentials(front_client, &front_pid, NULL, NULL);
-	if (front_pid <= 0 || asking_pid <= 0)
+	if (front_pid <= 0)
 		return false;
 	return is_descendant_process(front_pid, asking_pid) != 0;
 }
@@ -601,6 +607,14 @@ static void room_front_mem_set(struct RoomFrontMemory *mem,
 	mem->pid = pid;
 }
 
+/* F4: only a window counts as "in front", not a layer surface. */
+static bool front_is_window(struct wlr_surface *front) {
+	Client *c = NULL;
+	LayerSurface *l = NULL;
+	int32_t type = toplevel_from_wlr_surface(front, &c, &l);
+	return type >= 0 && c != NULL;
+}
+
 static void room_on_focus_change(struct wl_listener *listener, void *data) {
 	struct wlr_seat *seat = server.seat;
 	if (!seat)
@@ -610,6 +624,15 @@ static void room_on_focus_change(struct wl_listener *listener, void *data) {
 	if (!front) {
 		/* Lost the keyboard entirely: the current front (slot 0)
 		 * becomes the recently-lost one (slot 1). */
+		room_front_mem[1] = room_front_mem[0];
+		room_front_mem[1].lost_at_ms = now;
+		room_front_mem[0].valid = false;
+		room_front_mem[0].lost_at_ms = now;
+		return;
+	}
+	/* F4: a layer surface (launcher overlay) is not a window; don't
+	 * remember it as "in front". */
+	if (!front_is_window(front)) {
 		room_front_mem[1] = room_front_mem[0];
 		room_front_mem[1].lost_at_ms = now;
 		room_front_mem[0].valid = false;
