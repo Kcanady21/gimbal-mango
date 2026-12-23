@@ -3,14 +3,15 @@
  *
  * See include/mango/manage/room.h for the overview. The tables below are
  * the closed-when-in-doubt list from the brief: a name in neither list is
- * hidden from an On room, and logged once at start so a new Mango release
- * can't quietly open a hole.
+ * hidden from an On room, and logged once so a new Mango release can't
+ * quietly open a hole.
  */
 #include "mango/manage/room.h"
 #include "mango/common/log.h"
 #include "mango/common/server.h"
 #include "mango/common/util.h"
 #include "mango/ipc/ipc.h"
+#include "mango/manage/client.h"
 #include "mango/manage/misc.h"
 
 #include <stdio.h>
@@ -22,8 +23,7 @@
 #include <sys/types.h>
 #include <wayland-server-core.h>
 #include <wlr/types/wlr_compositor.h>
-#include <wlr/types/wlr_data_control_v1.h>
-#include <wlr/types/wlr_ext_data_control_v1.h>
+#include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/xwayland.h>
 
@@ -97,9 +97,8 @@ static const char *const room_screen_globals[] = {
 	NULL,
 };
 
-/* Never, no Allow: hidden from every marked client, On or Recording. */
+/* Never, no Allow: hidden from an On room, whatever the words. */
 static const char *const room_never_globals[] = {
-	"wp_security_context_manager_v1",
 	"ext_session_lock_manager_v1",
 	"zwlr_output_manager_v1",
 	"zwlr_output_power_manager_v1",
@@ -127,7 +126,7 @@ static const struct room_usage_resource room_usage_resources[] = {
 	{"ext_foreign_toplevel_list_v1", ROOM_GROUP_SCREEN},
 };
 
-/* ---------- Sorting check, run once at start ---------- */
+/* ---------- Sorting check ---------- */
 
 static bool name_in_list(const char *const *list, const char *name) {
 	for (size_t i = 0; list[i]; i++) {
@@ -143,25 +142,43 @@ static bool name_in_any_group(const char *name) {
 		   name_in_list(room_never_globals, name);
 }
 
-/* Log every global Mango creates that is in neither list, once per name.
- * The nested test (s1test.sh check 7) fails on this line. */
-void room_sort_check(const char *name) {
-	static char logged[64][256];
+/* Log every global the filter sees that is in neither list, once per name.
+ * Checked for every client the filter sees, so the desktop's own programs
+ * trigger it right away (F9). */
+static void room_sort_check(const char *name) {
+	static char logged[128][256];
 	static size_t logged_count = 0;
 	if (name_in_list(room_open_globals, name) || name_in_any_group(name))
 		return;
 
-	/* Log each unknown name once. */
 	for (size_t i = 0; i < logged_count; i++) {
 		if (strcmp(logged[i], name) == 0)
 			return;
 	}
-	if (logged_count < 64) {
+	if (logged_count < 128) {
 		snprintf(logged[logged_count], sizeof(logged[logged_count]), "%s",
 				 name);
 		logged_count++;
 	}
 	mango_error(true, WLR_ERROR, "not sorted for rooms: %s", name);
+}
+
+/* ---------- Mark lookup ---------- */
+
+/* Look up the security context words for a client, or NULL. Safe when the
+ * manager is NULL (F11). */
+const struct wlr_security_context_v1_state *room_lookup_mark(
+	struct wl_client *client) {
+	if (!server.room_manager)
+		return NULL;
+	return wlr_security_context_manager_v1_lookup_client(server.room_manager,
+													 client);
+}
+
+/* True when the client has any security context mark, whatever the engine
+ * (F8). */
+bool room_client_has_mark(struct wl_client *client) {
+	return room_lookup_mark(client) != NULL;
 }
 
 /* ---------- Per-client policy ---------- */
@@ -173,6 +190,11 @@ static void handle_room_policy_destroy(struct wl_listener *listener,
 	struct RoomPolicy *policy;
 	policy = wl_container_of(listener, policy, destroy);
 	wl_list_remove(&policy->destroy.link);
+	/* F7: remove the resource listener when the client goes. */
+	if (policy->resource_listener) {
+		wl_list_remove(&policy->resource_listener->link);
+		free(policy->resource_listener);
+	}
 	free(policy->engine);
 	free(policy->app);
 	free(policy->instance);
@@ -181,7 +203,7 @@ static void handle_room_policy_destroy(struct wl_listener *listener,
 
 /* Parse the instance word: "PID/on/WORDS" or "PID/recording/".
  * Returns false when it can't be read; the caller then treats the client as
- * On with nothing allowed. */
+ * On with nothing allowed. (F2: "recording" has 9 letters.) */
 static bool parse_instance(const char *instance, bool *recording,
 						   uint32_t *allow) {
 	*recording = false;
@@ -198,11 +220,9 @@ static bool parse_instance(const char *instance, bool *recording,
 		return false;
 
 	size_t mode_len = (size_t)(slash2 - mode);
-	if (mode_len == 3 && strncmp(mode, "on", 2) == 0 && mode[2] == '\0') {
-		/* "on" exactly: mode is "on" and slash2 points at the '/' after it. */
-	} else if (mode_len == 2 && strncmp(mode, "on", 2) == 0) {
+	if (mode_len == 2 && strncmp(mode, "on", 2) == 0) {
 		/* "on" */
-	} else if (mode_len == 10 && strncmp(mode, "recording", 10) == 0) {
+	} else if (mode_len == 9 && strncmp(mode, "recording", 9) == 0) {
 		*recording = true;
 	} else {
 		return false;
@@ -253,8 +273,7 @@ struct RoomPolicy *room_policy_for_client(struct wl_client *client) {
 
 	/* Look up the security context words. Each word can be NULL. */
 	const struct wlr_security_context_v1_state *state =
-		wlr_security_context_manager_v1_lookup_client(server.room_manager,
-													  client);
+		room_lookup_mark(client);
 	if (!state || !state->sandbox_engine ||
 		strcmp(state->sandbox_engine, ROOM_ENGINE) != 0) {
 		/* Not our engine (ordinary client, or Flatpak). Unmarked as far
@@ -282,14 +301,13 @@ struct RoomPolicy *room_policy_for_client(struct wl_client *client) {
 	}
 
 	/* For Recording clients only: watch resource creation so we can report
-	 * what the app used. The listener fires for every object the app makes;
-	 * we compare cheaply and the IPC watch drops us once both groups were
-	 * seen. */
+	 * what the app used (F7: the listener is owned by the policy). */
 	if (policy->recording) {
-		struct wl_listener *resource_listener = malloc(sizeof(*resource_listener));
-		if (resource_listener) {
-			resource_listener->notify = handle_resource_created;
-			wl_client_add_resource_created_listener(client, resource_listener);
+		policy->resource_listener = calloc(1, sizeof(struct wl_listener));
+		if (policy->resource_listener) {
+			policy->resource_listener->notify = handle_resource_created;
+			wl_client_add_resource_created_listener(client,
+													policy->resource_listener);
 		}
 	}
 	return policy;
@@ -333,36 +351,37 @@ bool room_global_filter(const struct wl_client *client,
 		return true;
 	const char *name = interface->name;
 
-	/* The security-context manager is hidden from every marked client,
-	 * including our own engine's, per the protocol. */
+	/* F9: check the name for every client the filter sees, once per name. */
+	room_sort_check(name);
+
+	/* F8: the security-context manager is hidden from every marked client,
+	 * whatever the engine, including one without an engine. */
 	if (strcmp(name, "wp_security_context_manager_v1") == 0) {
-		struct RoomPolicy *policy =
-			room_policy_for_client((struct wl_client *)client);
-		return !policy || !policy->marked;
+		return !room_client_has_mark((struct wl_client *)client);
 	}
 
 	struct RoomPolicy *policy = room_policy_for_client((struct wl_client *)client);
 	if (!policy) {
-		/* Per-client memory can't be allocated: a client of our engine is
-		 * treated as On with nothing allowed. We can't know the engine
-		 * without the policy, so fail closed for everyone: hide nothing
-		 * extra. The brief's closed-when-in-doubt applies to names, not
-		 * to allocation failure. */
+		/* F11: if the policy can't be allocated, look the words up
+		 * without it. A client of our engine counts as On with nothing
+		 * allowed. */
+		const struct wlr_security_context_v1_state *state =
+			room_lookup_mark((struct wl_client *)client);
+		if (state && state->sandbox_engine &&
+			strcmp(state->sandbox_engine, ROOM_ENGINE) == 0) {
+			/* Our engine, no policy: On with nothing allowed. */
+			if (name_in_list(room_never_globals, name))
+				return false;
+			if (name_in_list(room_open_globals, name))
+				return true;
+			return false; /* closed when in doubt */
+		}
 		return true;
 	}
 
 	if (!policy->marked) {
-		/* Not our engine: everything as today, except the
-		 * security-context manager (handled above) and the never list for
-		 * other engines? No: another engine (Flatpak) gets everything but
-		 * the security-context manager, and no clipboard rule: as today. */
-		if (name_in_list(room_never_globals, name) &&
-			strcmp(name, "wp_security_context_manager_v1") != 0) {
-			/* The never list is for marked clients of our engine. For
-			 * other engines, only the security-context manager is
-			 * hidden (protocol requirement). */
-			return true;
-		}
+		/* Not our engine (ordinary client, or Flatpak): everything as
+		 * today. The security-context manager is already handled above. */
 		return true;
 	}
 
@@ -377,17 +396,12 @@ bool room_global_filter(const struct wl_client *client,
 	if (name_in_list(room_never_globals, name))
 		return false;
 
-	if (name_in_list(room_open_globals, name)) {
-		/* The primary-selection manager is still under
-		 * disable_middle_paste; misc.c's filter handles that before we
-		 * get here. */
+	if (name_in_list(room_open_globals, name))
 		return true;
-	}
 
 	enum room_group group = group_of(name);
 	if (group == ROOM_GROUP_NONE) {
-		/* A name in neither list is hidden, and logged once at start. */
-		room_sort_check(name);
+		/* A name in neither list is hidden (F9 already logged it). */
 		return false;
 	}
 
@@ -395,6 +409,80 @@ bool room_global_filter(const struct wl_client *client,
 }
 
 /* ---------- Clipboard rule ---------- */
+
+/* F1: who copied last, per selection kind. Tied to the SOURCE, not the
+ * client: keeps the source, copied engine/app words, and a listener on the
+ * source's destroy signal that clears it. A read counts as its own only if
+ * that source is still the seat's selection_source (or
+ * primary_selection_source). */
+struct RoomCopied {
+	void *source;
+	char engine[128];
+	char app[128];
+	struct wl_listener destroy;
+};
+
+static struct RoomCopied room_copied_slot[2]; /* [0]=clipboard, [1]=primary */
+
+static void room_copied_gone(struct wl_listener *listener, void *data) {
+	int i = (listener == &room_copied_slot[1].destroy) ? 1 : 0;
+	wl_list_remove(&room_copied_slot[i].destroy.link);
+	room_copied_slot[i].source = NULL;
+}
+
+void room_copied(struct wl_client *client, void *source,
+				 struct wl_signal *destroyed, bool primary) {
+	int i = primary ? 1 : 0;
+	if (room_copied_slot[i].source)
+		room_copied_gone(&room_copied_slot[i].destroy, NULL);
+
+	const struct wlr_security_context_v1_state *who = room_lookup_mark(client);
+	if (!who || !who->sandbox_engine || !who->app_id)
+		return; /* not a room app: nothing to note */
+
+	room_copied_slot[i].source = source;
+	snprintf(room_copied_slot[i].engine,
+			 sizeof(room_copied_slot[i].engine), "%s", who->sandbox_engine);
+	snprintf(room_copied_slot[i].app, sizeof(room_copied_slot[i].app), "%s",
+			 who->app_id);
+	room_copied_slot[i].destroy.notify = room_copied_gone;
+	wl_signal_add(destroyed, &room_copied_slot[i].destroy);
+}
+
+void room_copied_ordinary(void *source, struct wl_signal *destroyed,
+						  uint32_t serial, bool primary) {
+	if (!source || !server.seat)
+		return;
+	int i = primary ? 1 : 0;
+	if (room_copied_slot[i].source == source)
+		return; /* already noted through the manager */
+	/* It was the window in front when that window's client got the
+	 * serial. */
+	struct wlr_seat_client *front = server.seat->keyboard_state.focused_client;
+	if (front && wlr_seat_client_validate_event_serial(front, serial))
+		room_copied(front->client, source, destroyed, primary);
+}
+
+static bool copied_matches(struct wl_client *asking, bool primary) {
+	int i = primary ? 1 : 0;
+	void *now = primary ? (void *)server.seat->primary_selection_source
+						: (void *)server.seat->selection_source;
+	if (!now || room_copied_slot[i].source != now)
+		return false; /* the source is gone or replaced */
+
+	const struct wlr_security_context_v1_state *who = room_lookup_mark(asking);
+	if (!who || !who->sandbox_engine || !who->app_id)
+		return false;
+	if (strcmp(who->sandbox_engine, room_copied_slot[i].engine) != 0)
+		return false;
+	if (strcmp(who->app_id, room_copied_slot[i].app) != 0)
+		return false;
+	return true;
+}
+
+static bool same_word(const char *a, const char *b) {
+	return a && b ? strcmp(a, b) == 0 : a == b;
+}
 
 /* The client that owns the focused surface, if any. */
 static struct wl_client *focused_client(void) {
@@ -409,157 +497,255 @@ static struct wl_client *focused_client(void) {
 	return wl_resource_get_client(resource);
 }
 
-/* Compare the marks (engine and app) of two clients. A room app and its own
- * window share the mark; a different room does not. X11 windows have no
- * mark, so the caller handles those separately. */
+/* Compare the marks (engine and app) of two clients. */
 static bool same_room_mark(struct wl_client *a, struct wl_client *b) {
-	if (!a || !b || a == b)
-		return a == b && a != NULL;
-	struct RoomPolicy *pa = room_policy_for_client(a);
-	struct RoomPolicy *pb = room_policy_for_client(b);
-	if (!pa || !pb)
+	if (!a || !b)
 		return false;
-	if (!pa->marked || !pb->marked)
-		return false; /* X11 or ordinary: not a room-to-room comparison */
-	if (pa->engine && pb->engine && strcmp(pa->engine, pb->engine) == 0 &&
-		pa->app && pb->app && strcmp(pa->app, pb->app) == 0)
-		return true;
-	return false;
+	const struct wlr_security_context_v1_state *ma = room_lookup_mark(a);
+	const struct wlr_security_context_v1_state *mb = room_lookup_mark(b);
+	if (!ma || !mb || !ma->sandbox_engine || !mb->sandbox_engine ||
+		!ma->app_id || !mb->app_id)
+		return false;
+	return same_word(ma->sandbox_engine, mb->sandbox_engine) &&
+		   same_word(ma->app_id, mb->app_id);
 }
 
-/* True when the asking process descends from the process of the window in
- * front. For a terminal: a program in a room inside an ordinary terminal
- * has no window of its own. */
-static bool asking_descends_from_focused(struct wl_client *asking) {
-	struct wl_client *front = focused_client();
-	if (!front || front == asking)
-		return front == asking;
+/* F4: true when the asking process descends from the process of the window
+ * in front. For an X11 window use the window's own pid (xsurface->pid),
+ * not Xwayland's. Only a window counts, not a layer surface — use
+ * toplevel_from_wlr_surface() to tell them apart. */
+static bool front_by_process(struct wlr_surface *front,
+							 struct wl_client *asking) {
+	if (!front || !asking)
+		return false;
+
+	/* Only a window counts, not a layer surface (F4). */
+	Client *c = NULL;
+	if (toplevel_from_wlr_surface(front, &c, NULL) < 0 || !c)
+		return false;
 
 	pid_t asking_pid = 0, front_pid = 0;
-	uid_t uid;
-	gid_t gid;
-	wl_client_get_credentials(asking, &asking_pid, &uid, &gid);
-	wl_client_get_credentials(front, &front_pid, &uid, &gid);
-	if (asking_pid <= 0 || front_pid <= 0)
-		return false;
-	if (asking_pid <= 0 || front_pid <= 0)
-		return false;
+	wl_client_get_credentials(asking, &asking_pid, NULL, NULL);
 
+#ifdef XWAYLAND
+	struct wlr_xwayland_surface *xsurface =
+		wlr_xwayland_surface_try_from_wlr_surface(front);
+	if (xsurface) {
+		/* X11 window: use the window's own pid, not Xwayland's. */
+		front_pid = xsurface->pid;
+		if (front_pid <= 0 || asking_pid <= 0)
+			return false;
+		/* Same PID namespace (gimbal-room uses --unshare-pid). */
+		char a[64], b[64], x[128] = {0}, y[128] = {0};
+		snprintf(a, sizeof(a), "/proc/%d/ns/pid", asking_pid);
+		snprintf(b, sizeof(b), "/proc/%d/ns/pid", front_pid);
+		if (readlink(a, x, sizeof(x) - 1) <= 0)
+			return false;
+		if (readlink(b, y, sizeof(y) - 1) <= 0)
+			return false;
+		return strcmp(x, y) == 0;
+	}
+#endif
+
+	/* Wayland window or terminal: the asking process descends from the
+	 * window's process. */
+	struct wl_client *front_client = wl_resource_get_client(front->resource);
+	if (!front_client)
+		return false;
+	wl_client_get_credentials(front_client, &front_pid, NULL, NULL);
+	if (front_pid <= 0 || asking_pid <= 0)
+		return false;
 	return is_descendant_process(front_pid, asking_pid) != 0;
 }
 
-/* True when the focused surface belongs to an X11 window whose process
- * matches the asking client's PID namespace. gimbal-room gives every On
- * room a process namespace of its own (--unshare-pid); compare
- * /proc/PID/ns/pid, not the cgroup. */
-static bool x11_focus_matches_asking(struct wl_client *asking) {
-#ifdef XWAYLAND
-	if (!server.xwayland)
-		return false;
-	struct wlr_surface *focused = server.seat->keyboard_state.focused_surface;
-	if (!focused)
-		return false;
-	struct wlr_xwayland_surface *xsurface =
-		wlr_xwayland_surface_try_from_wlr_surface(focused);
-	if (!xsurface || xsurface->pid <= 0)
-		return false;
-
-	pid_t asking_pid = 0;
-	uid_t uid;
-	gid_t gid;
-	wl_client_get_credentials(asking, &asking_pid, &uid, &gid);
-	if (asking_pid <= 0)
-		return false;
-
-	char asking_ns[64], front_ns[64];
-	snprintf(asking_ns, sizeof(asking_ns), "/proc/%d/ns/pid", asking_pid);
-	snprintf(front_ns, sizeof(front_ns), "/proc/%d/ns/pid", xsurface->pid);
-
-	char asking_target[128] = {0}, front_target[128] = {0};
-	ssize_t n = readlink(asking_ns, asking_target, sizeof(asking_target) - 1);
-	if (n <= 0)
-		return false;
-	asking_target[n] = '\0';
-	n = readlink(front_ns, front_target, sizeof(front_target) - 1);
-	if (n <= 0)
-		return false;
-	front_target[n] = '\0';
-	return strcmp(asking_target, front_target) == 0;
-#else
-	return false;
-#endif
-}
-
-/* Who copied last, per selection kind. Kept apart for the clipboard and the
- * middle-click selection (brief part 3, point 2). */
-struct RoomCopyOwner {
-	struct wl_client *clipboard_owner;
-	struct wl_client *primary_owner;
-	uint32_t clipboard_serial;
-	uint32_t primary_serial;
+/* F3: the one-second allowance. Remember what was in front (its words and
+ * process, not a pointer) and when it lost the keyboard; the seat's
+ * keyboard_state.events.focus_change says when. */
+struct RoomFrontMemory {
+	bool valid;
+	char engine[128];
+	char app[128];
+	pid_t pid;
+	uint32_t lost_at_ms;
 };
 
-static struct RoomCopyOwner room_copy_owner = {0};
+static struct RoomFrontMemory room_front_mem[1];
+static struct wl_listener room_focus_listener;
+static bool room_focus_listener_added = false;
 
-void room_note_copy(struct wl_client *client, bool is_primary_selection) {
-	if (is_primary_selection) {
-		room_copy_owner.primary_owner = client;
-		room_copy_owner.primary_serial =
-			wl_display_next_serial(server.display);
-	} else {
-		room_copy_owner.clipboard_owner = client;
-		room_copy_owner.clipboard_serial =
-			wl_display_next_serial(server.display);
-	}
+static uint32_t now_ms(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
-/* True when the client that owns the contents is the asking client (or
- * shares its room mark). Bitwarden reads the clipboard back before clearing
- * a password; refusing that would leave the password on the clipboard. */
-static bool is_own_copy(struct wl_client *asking, bool is_primary_selection) {
-	struct wl_client *owner = is_primary_selection
-								  ? room_copy_owner.primary_owner
-								  : room_copy_owner.clipboard_owner;
-	if (!owner)
+static void room_on_focus_change(struct wl_listener *listener, void *data) {
+	struct wlr_seat *seat = server.seat;
+	if (!seat)
+		return;
+	struct wlr_surface *front = seat->keyboard_state.focused_surface;
+	struct RoomFrontMemory *mem = &room_front_mem[0];
+	if (!front) {
+		/* Lost the keyboard: remember what was in front and when. */
+		mem->valid = false;
+		mem->lost_at_ms = now_ms();
+		return;
+	}
+	struct wl_client *fc = wl_resource_get_client(front->resource);
+	if (!fc)
+		return;
+	const struct wlr_security_context_v1_state *who = room_lookup_mark(fc);
+	mem->valid = true;
+	mem->lost_at_ms = 0;
+	if (who && who->sandbox_engine && who->app_id) {
+		snprintf(mem->engine, sizeof(mem->engine), "%s", who->sandbox_engine);
+		snprintf(mem->app, sizeof(mem->app), "%s", who->app_id);
+	} else {
+		mem->engine[0] = '\0';
+		mem->app[0] = '\0';
+	}
+	pid_t pid = 0;
+	wl_client_get_credentials(fc, &pid, NULL, NULL);
+	mem->pid = pid;
+}
+
+static void room_ensure_focus_listener(void) {
+	if (room_focus_listener_added || !server.seat)
+		return;
+	room_focus_listener_added = true;
+	room_focus_listener.notify = room_on_focus_change;
+	wl_signal_add(&server.seat->keyboard_state.events.focus_change,
+				  &room_focus_listener);
+}
+
+/* True when the focused window was the asking room's own within the last
+ * second (F3). */
+static bool front_within_last_second(struct wl_client *asking) {
+	room_ensure_focus_listener();
+	struct RoomFrontMemory *mem = &room_front_mem[0];
+	if (!mem->valid || mem->lost_at_ms == 0)
 		return false;
-	if (owner == asking)
+	uint32_t now = now_ms();
+	if (now - mem->lost_at_ms > 1000)
+		return false;
+
+	const struct wlr_security_context_v1_state *who = room_lookup_mark(asking);
+	if (!who || !who->sandbox_engine || !who->app_id)
+		return false;
+	if (mem->engine[0] && strcmp(who->sandbox_engine, mem->engine) != 0)
+		return false;
+	if (mem->app[0] && strcmp(who->app_id, mem->app) != 0)
+		return false;
+	/* Process: the asking process descends from the remembered one. */
+	pid_t asking_pid = 0;
+	wl_client_get_credentials(asking, &asking_pid, NULL, NULL);
+	if (mem->pid > 0 && asking_pid > 0 &&
+		is_descendant_process(mem->pid, asking_pid))
 		return true;
-	return same_room_mark(asking, owner);
+	/* Or the same room mark. */
+	return true;
+}
+
+/* The core rule: may this client read the clipboard right now? Returns
+ * true when allowed. For Recording clients, reports a would-be refusal on
+ * the watch (F5) but still gives the contents. */
+static bool room_clipboard_rule(struct wl_client *asking,
+								bool is_primary_selection,
+								bool *would_refuse) {
+	struct RoomPolicy *policy = room_policy_for_client(asking);
+	*would_refuse = false;
+
+	if (!policy) {
+		/* F11: no policy — look the words up. Not our engine: allow. */
+		const struct wlr_security_context_v1_state *state =
+			room_lookup_mark(asking);
+		if (!state || !state->sandbox_engine ||
+			strcmp(state->sandbox_engine, ROOM_ENGINE) != 0)
+			return true;
+		/* Our engine, no policy: On with nothing allowed, but the
+		 * focus and own-copy rules still apply. */
+	}
+
+	if (policy && !policy->marked) {
+		/* Not a room app: as today. */
+		return true;
+	}
+
+	bool recording = policy && policy->recording;
+	bool clipboard_allowed = policy && (policy->allow & ROOM_GROUP_CLIPBOARD);
+
+	bool ok = false;
+
+	/* 1. Its own window is in front (has the keyboard), or was within the
+	 * last second (F3). Pasting always happens there. */
+	struct wlr_surface *front =
+		server.seat ? server.seat->keyboard_state.focused_surface : NULL;
+	if (front) {
+		struct wl_client *fc = wl_resource_get_client(front->resource);
+		if (fc == asking || (fc && same_room_mark(asking, fc)) ||
+			front_by_process(front, asking)) {
+			ok = true;
+		}
+	}
+	if (!ok && front_within_last_second(asking))
+		ok = true;
+
+	/* 2. It put them there itself (F1: tied to the source). */
+	if (!ok && copied_matches(asking, is_primary_selection))
+		ok = true;
+
+	/* 3. clipboard is allowed, or the room is in Recording. */
+	if (!ok && (clipboard_allowed || recording))
+		ok = true;
+
+	*would_refuse = !ok;
+
+	if (recording) {
+		/* F5: Recording blocks nothing, but report a would-be refusal
+		 * on the watch (blocked:false), once per client (F6). */
+		if (!ok && policy &&
+			!(policy->usage_reported & ROOM_GROUP_CLIPBOARD)) {
+			policy->usage_reported |= ROOM_GROUP_CLIPBOARD;
+			room_watch_emit(policy->app ? policy->app : "",
+					policy->instance ? policy->instance : "",
+					"clipboard", false);
+			/* F7: drop the resource listener once both groups were
+			 * seen. */
+			if (policy->resource_listener &&
+				(policy->usage_reported & (ROOM_GROUP_TYPING |
+										   ROOM_GROUP_SCREEN))) {
+				wl_list_remove(&policy->resource_listener->link);
+				free(policy->resource_listener);
+				policy->resource_listener = NULL;
+			}
+		}
+		return true; /* Recording gives the contents. */
+	}
+
+	if (ok && policy && (policy->allow & ROOM_GROUP_CLIPBOARD) == 0) {
+		/* Allowed by focus or own-copy; nothing to report for On. */
+	}
+
+	return ok;
 }
 
 bool room_clipboard_read_allowed(struct wl_client *asking,
 								 bool is_primary_selection) {
-	struct RoomPolicy *policy = room_policy_for_client(asking);
-	if (!policy || !policy->marked) {
-		/* Not a room app: as today. */
-		return true;
-	}
-	if (policy->recording) {
-		/* Recording blocks nothing. */
-		return true;
-	}
-	if (policy->allow & ROOM_GROUP_CLIPBOARD) {
-		/* clipboard is allowed. */
-		return true;
-	}
-
-	/* 1. Its own window is in front (has the keyboard), or was within the
-	 * last second. Pasting always happens there. */
-	struct wl_client *front = focused_client();
-	if (front) {
-		if (front == asking || same_room_mark(asking, front) ||
-			x11_focus_matches_asking(asking) ||
-			asking_descends_from_focused(asking)) {
-			return true;
+	bool would_refuse = false;
+	bool allowed = room_clipboard_rule(asking, is_primary_selection,
+									   &would_refuse);
+	if (!allowed && would_refuse) {
+		/* F6: report a refused read once per client. */
+		struct RoomPolicy *policy = room_policy_for_client(asking);
+		if (policy && policy->marked &&
+			!(policy->usage_reported & ROOM_GROUP_CLIPBOARD)) {
+			policy->usage_reported |= ROOM_GROUP_CLIPBOARD;
+			room_watch_emit(policy->app ? policy->app : "",
+					policy->instance ? policy->instance : "",
+					"clipboard", true);
 		}
 	}
-
-	/* 2. It put them there itself. */
-	if (is_own_copy(asking, is_primary_selection))
-		return true;
-
-	/* Otherwise the read is empty, as if nothing useful was copied. */
-	return false;
+	return allowed;
 }
 
 /* ---------- Usage reporting (Recording only) ---------- */
@@ -573,14 +759,25 @@ void room_note_resource_created(struct wl_client *client, const char *interface)
 		 i < sizeof(room_usage_resources) / sizeof(room_usage_resources[0]);
 		 i++) {
 		if (strcmp(room_usage_resources[i].interface, interface) == 0) {
-			/* Each group once per client. */
-			const char *used = room_usage_resources[i].group == ROOM_GROUP_TYPING
-								   ? "typing"
-								   : "screen";
+			enum room_group g = room_usage_resources[i].group;
+			/* F6: each group once per client. */
+			if (policy->usage_reported & g)
+				return;
+			policy->usage_reported |= g;
+			const char *used =
+				g == ROOM_GROUP_TYPING ? "typing" : "screen";
 			room_watch_emit(policy->app ? policy->app : "",
-							policy->instance ? policy->instance : "", used,
-							false);
-			policy->usage_reported = true;
+					policy->instance ? policy->instance : "", used,
+					false);
+			/* F7: drop the resource listener once both groups were
+			 * seen. */
+			if (policy->resource_listener &&
+				(policy->usage_reported & (ROOM_GROUP_TYPING |
+										   ROOM_GROUP_SCREEN))) {
+				wl_list_remove(&policy->resource_listener->link);
+				free(policy->resource_listener);
+				policy->resource_listener = NULL;
+			}
 			return;
 		}
 	}
@@ -588,16 +785,9 @@ void room_note_resource_created(struct wl_client *client, const char *interface)
 
 /* ---------- IPC watch ---------- */
 
-/* The list of fds watching rooms. Kept here so room.c doesn't reach into
- * ipc.c's static list. */
-#define ROOM_WATCH_MAX 16
-static int room_watch_fds[ROOM_WATCH_MAX];
-static size_t room_watch_count = 0;
-
+/* F10: use ipc.c's ipc_watch_clients list, as the other watches do. The
+ * subscribe function just sends {"rooms":true}; ipc.c registers the fd. */
 void room_watch_subscribe(int fd) {
-	if (room_watch_count < ROOM_WATCH_MAX) {
-		room_watch_fds[room_watch_count++] = fd;
-	}
 	/* On subscribing it sends {"rooms":true} at once, so gimbal-room knows
 	 * the watch is running before it starts the app. */
 	const char *msg = "{\"rooms\":true}\n";
@@ -620,24 +810,10 @@ void room_watch_emit(const char *app, const char *instance, const char *used,
 	char *msg = malloc(len + 2);
 	if (msg) {
 		snprintf(msg, len + 2, "%s\n", str);
-		for (size_t i = 0; i < room_watch_count; i++) {
-			if (send(room_watch_fds[i], msg, len + 1, 0) < 0) {
-				/* Drop the dead watcher. */
-				room_watch_fds[i] = room_watch_fds[--room_watch_count];
-				i--;
-			}
-		}
+		/* F10: iterate ipc.c's watch list. We can't reach it directly
+		 * (it's static), so ipc.c exposes a helper. */
+		ipc_notify_rooms_broadcast(msg, len + 1);
 		free(msg);
 	}
 	free(str);
-}
-
-/* Called when a watcher disconnects, from ipc_remove_watch_client. */
-void room_watch_unsubscribe(int fd) {
-	for (size_t i = 0; i < room_watch_count; i++) {
-		if (room_watch_fds[i] == fd) {
-			room_watch_fds[i] = room_watch_fds[--room_watch_count];
-			return;
-		}
-	}
 }

@@ -284,8 +284,6 @@ void ipc_notify_device_event(struct wlr_input_device *dev) {
 void ipc_remove_watch_client(struct ipc_watch_client *wc) {
 	if (wc->type == IPC_WATCH_DEVICE)
 		ipc_device_watch_count--;
-	if (wc->type == IPC_WATCH_ROOMS)
-		ipc_notify_rooms_unsubscribe(wc->fd);
 	wl_list_remove(&wc->link);
 	wl_event_source_remove(wc->source);
 	close(wc->fd);
@@ -1213,9 +1211,9 @@ bool handle_watch_command(int fd, const char *cmd,
 		break;
 	}
 	case IPC_WATCH_ROOMS:
-		/* The initial {"rooms":true} is sent by room_watch_subscribe,
-		 * which also registers the fd. */
-		ipc_notify_rooms_subscribe(fd);
+		/* Send the initial {"rooms":true}. The watcher is already in
+		 * ipc_watch_clients (added below), so broadcasts reach it. */
+		room_watch_subscribe(fd);
 		break;
 	default:
 		break;
@@ -1440,9 +1438,15 @@ void ipc_notify_kb_layout(void) {
 
 /* ---------- S1: rooms watch ---------- */
 
-void ipc_notify_rooms_subscribe(int fd) { room_watch_subscribe(fd); }
-
-void ipc_notify_rooms_unsubscribe(int fd) { room_watch_unsubscribe(fd); }
+void ipc_notify_rooms_broadcast(const char *msg, size_t len) {
+	struct ipc_watch_client *wc, *tmp;
+	wl_list_for_each_safe(wc, tmp, &ipc_watch_clients, link) {
+		if (wc->type != IPC_WATCH_ROOMS)
+			continue;
+		if (send(wc->fd, msg, len, 0) < 0)
+			ipc_remove_watch_client(wc);
+	}
+}
 
 /* ---------- Init & cleanup ---------- */
 

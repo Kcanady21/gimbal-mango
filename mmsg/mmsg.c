@@ -70,6 +70,8 @@ static void usage(void) {
 		"  watch keymode                            Stream keymode changes\n");
 	printf("  watch drag                               Stream window moves "
 		   "(Gimbal)\n");
+	printf("  watch rooms                              Stream room app usage "
+		   "(S1)\n");
 	printf("  watch keyboardlayout                     Stream keyboard layout "
 		   "changes\n");
 	printf("  watch last_open_surface [monitor]        Stream last open "
