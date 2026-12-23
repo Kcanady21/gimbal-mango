@@ -143,4 +143,9 @@ struct wlr_ext_data_control_manager_v1 *room_ext_data_control_manager_v1_create(
 void room_ext_data_control_device_v1_destroy(
 	struct wlr_ext_data_control_device_v1 *device);
 
+/* Remove the seat focus_change listener added for the one-second
+ * allowance. Called from cleanup() in main.c before wl_display_destroy(),
+ * because wlroots asserts the listener lists are empty. */
+void room_cleanup(void);
+
 #endif

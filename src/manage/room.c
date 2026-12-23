@@ -144,10 +144,14 @@ static bool name_in_any_group(const char *name) {
 
 /* Log every global the filter sees that is in neither list, once per name.
  * Checked for every client the filter sees, so the desktop's own programs
- * trigger it right away (F9). */
+ * trigger it right away (F9). The security-context manager is handled
+ * separately in the filter (hidden from every marked client), so it's not
+ * "unsorted". */
 static void room_sort_check(const char *name) {
 	static char logged[128][256];
 	static size_t logged_count = 0;
+	if (strcmp(name, "wp_security_context_manager_v1") == 0)
+		return; /* handled separately, not unsorted */
 	if (name_in_list(room_open_globals, name) || name_in_any_group(name))
 		return;
 
@@ -816,4 +820,14 @@ void room_watch_emit(const char *app, const char *instance, const char *used,
 		free(msg);
 	}
 	free(str);
+}
+
+/* Remove the seat focus_change listener (F3). wlroots asserts the
+ * listener lists are empty at seat destroy, so this must be called from
+ * cleanup() before wl_display_destroy(). */
+void room_cleanup(void) {
+	if (room_focus_listener_added && server.seat) {
+		wl_list_remove(&room_focus_listener.link);
+		room_focus_listener_added = false;
+	}
 }

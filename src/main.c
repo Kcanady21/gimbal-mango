@@ -257,6 +257,7 @@ void cleanup(void) {
 	ipc_cleanup();
 	config_watcher_destroy();
 	config_error_nag_destroy();
+	room_cleanup();
 	cleanup_listeners();
 	server_decoration_manager_cleanup();
 
