@@ -376,11 +376,6 @@ static void control_handle_set_selection(struct wl_client *client,
 		return;
 	}
 
-	/* S1: note who copied through the manager, for the "it put them there
-	 * itself" rule. The client here is the one that owns the control
-	 * device, i.e. the one that is setting the selection. */
-	room_note_copy(client, false);
-
 	struct data_control_source *source = NULL;
 	if (source_resource != NULL) {
 		source = source_from_resource(source_resource);
@@ -420,6 +415,11 @@ static void control_handle_set_selection(struct wl_client *client,
 
 	source->finalized = true;
 
+	/* S1 (F1): note who copied, AFTER the new source is made, so a
+	 * clearing or a refused request notes nothing. Ties the note to the
+	 * source, not the client. */
+	room_copied(client, wlr_source, &wlr_source->events.destroy, false);
+
 	wlr_seat_request_set_selection(device->seat, NULL, wlr_source,
 		wl_display_next_serial(device->seat->display));
 }
@@ -432,9 +432,6 @@ static void control_handle_set_primary_selection(struct wl_client *client,
 	if (device == NULL) {
 		return;
 	}
-
-	/* S1: note who copied through the manager (middle-click selection). */
-	room_note_copy(client, true);
 
 	struct data_control_source *source = NULL;
 	if (source_resource != NULL) {
@@ -474,6 +471,9 @@ static void control_handle_set_primary_selection(struct wl_client *client,
 	wl_array_init(&source->mime_types);
 
 	source->finalized = true;
+
+	/* S1 (F1): note who copied, AFTER the new source is made. */
+	room_copied(client, wlr_source, &wlr_source->events.destroy, true);
 
 	wlr_seat_request_set_primary_selection(device->seat, NULL, wlr_source,
 		wl_display_next_serial(device->seat->display));

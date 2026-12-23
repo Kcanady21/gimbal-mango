@@ -76,9 +76,8 @@ void ipc_notify_keymode(void);
 cJSON *build_drag_json(void);
 void ipc_notify_drag(void);
 void ipc_notify_kb_layout(void);
-/* S1: rooms watch. */
-void ipc_notify_rooms_subscribe(int fd);
-void ipc_notify_rooms_unsubscribe(int fd);
+/* S1: rooms watch. Broadcast a raw line to all rooms watchers. */
+void ipc_notify_rooms_broadcast(const char *msg, size_t len);
 /* ---------- Watch mode support ---------- */
 void ipc_notify_json_to_fd(int fd, cJSON *json);
 

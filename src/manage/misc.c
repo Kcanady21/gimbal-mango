@@ -866,19 +866,6 @@ void handle_drm_lease_request(struct wl_listener *listener, void *data) {
 	}
 }
 
-/* S1 helper: find the wlr_seat_client for a wl_client, so we can validate
- * that it received an event serial. Returns NULL when not found. */
-static struct wlr_seat_client *seat_client_for(struct wl_client *client) {
-	if (!server.seat || !client)
-		return NULL;
-	struct wlr_seat_client *sc;
-	wl_list_for_each(sc, &server.seat->clients, link) {
-		if (sc->client == client)
-			return sc;
-	}
-	return NULL;
-}
-
 void handle_request_set_primary_selection(struct wl_listener *listener,
 										  void *data) {
 	/* This event is raised by the seat when a client wants to set the
@@ -889,22 +876,12 @@ void handle_request_set_primary_selection(struct wl_listener *listener,
 	struct wlr_seat_request_set_primary_selection_event *event = data;
 	if (config.disable_middle_paste)
 		return;
-	/* S1: note who copied, for the "it put them there itself" rule. The
-	 * request doesn't say who copied; it was the client in front if
-	 * wlr_seat_client_validate_event_serial() says that client got the
+	/* S1: note an ordinary copy (F1). room_copied_ordinary() works out
+	 * whether it was the window in front when that client got the
 	 * serial. */
-	if (server.seat && server.seat->keyboard_state.focused_surface) {
-		struct wl_resource *resource =
-			server.seat->keyboard_state.focused_surface->resource;
-		if (resource) {
-			struct wl_client *front = wl_resource_get_client(resource);
-			struct wlr_seat_client *sc = seat_client_for(front);
-			if (sc && wlr_seat_client_validate_event_serial(sc,
-															event->serial)) {
-				room_note_copy(front, true);
-			}
-		}
-	}
+	if (event->source)
+		room_copied_ordinary(event->source, &event->source->events.destroy,
+							 event->serial, true);
 	wlr_seat_set_primary_selection(server.seat, event->source, event->serial);
 }
 
@@ -977,21 +954,12 @@ void handle_request_set_selection(struct wl_listener *listener, void *data) {
 	 * always honor
 	 */
 	struct wlr_seat_request_set_selection_event *event = data;
-	/* S1: note who copied, for the "it put them there itself" rule. It was
-	 * the client in front if wlr_seat_client_validate_event_serial() says
-	 * that client got the serial. */
-	if (server.seat && server.seat->keyboard_state.focused_surface) {
-		struct wl_resource *resource =
-			server.seat->keyboard_state.focused_surface->resource;
-		if (resource) {
-			struct wl_client *front = wl_resource_get_client(resource);
-			struct wlr_seat_client *sc = seat_client_for(front);
-			if (sc && wlr_seat_client_validate_event_serial(sc,
-															event->serial)) {
-				room_note_copy(front, false);
-			}
-		}
-	}
+	/* S1: note an ordinary copy (F1). room_copied_ordinary() works out
+	 * whether it was the window in front when that client got the
+	 * serial. */
+	if (event->source)
+		room_copied_ordinary(event->source, &event->source->events.destroy,
+							 event->serial, false);
 	wlr_seat_set_selection(server.seat, event->source, event->serial);
 }
 

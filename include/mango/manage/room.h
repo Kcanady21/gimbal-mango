@@ -55,18 +55,18 @@ struct RoomPolicy {
 	/* Groups the person allowed in On mode. */
 	uint32_t allow;
 
-	/* Set once both usage groups were seen (Recording only). */
-	bool usage_reported;
+	/* Groups already reported on the watch, so each is sent once. */
+	uint32_t usage_reported;
+
+	/* Resource-created listener, for Recording usage reporting. Owned by
+	 * the policy; removed when the client goes or both groups were seen. */
+	struct wl_listener *resource_listener;
 
 	/* Engine and app words, for the IPC watch. Owned. */
 	char *engine;
 	char *app;
 	char *instance;
 };
-
-/* Create the security context manager and keep it in server. Called from
- * setup() in main.c beside the other globals. (Done directly with
- * wlr_security_context_manager_v1_create; no wrapper needed.) */
 
 /* The global filter. Replaces the body of mango_global_filter(); keeps the
  * primary-selection policy from misc.c. Returns true when the client may
@@ -82,30 +82,51 @@ struct RoomPolicy *room_policy_for_client(struct wl_client *client);
 /* True when the client is marked by our engine (gimbal-room). */
 bool room_client_is_marked(struct wl_client *client);
 
+/* Look up the security context words for a client, or NULL. Safe to call
+ * when the manager is NULL. */
+const struct wlr_security_context_v1_state *room_lookup_mark(
+	struct wl_client *client);
+
+/* True when the client has any security context mark, whatever the engine
+ * (Flatpak included). Used to hide the security-context manager from every
+ * marked client. */
+bool room_client_has_mark(struct wl_client *client);
+
 /* True when the client may read the clipboard right now, per the rule in
  * the brief: its own window in front (or within the last second), it put
  * the contents there itself, or clipboard is allowed / the room is in
- * Recording. Copying is never refused. */
+ * Recording. Copying is never refused.
+ *
+ * For Recording clients this also reports a would-be refusal on the rooms
+ * watch (blocked:false) — once per client. */
 bool room_clipboard_read_allowed(struct wl_client *asking,
 								 bool is_primary_selection);
 
-/* Note who copied, for the "it put them there itself" rule. Called from the
- * set_selection handlers in the custom data control and from the ordinary
- * request_set_selection / request_set_primary_selection handlers. */
-void room_note_copy(struct wl_client *client, bool is_primary_selection);
+/* Note who copied through the data control managers, tying the note to the
+ * source (not the client): keeps the source, copied engine/app words, and
+ * a listener on the source's destroy signal that clears it. A read counts
+ * as its own only if that source is still the seat's selection_source (or
+ * primary_selection_source). Called from the managers' set_selection
+ * handlers after the new source is made. */
+void room_copied(struct wl_client *client, void *source,
+				 struct wl_signal *destroyed, bool primary);
+
+/* Note an ordinary copy (wl_data_device / zwp_primary_selection), which
+ * only names a serial. It was the window in front when that window's
+ * client got the serial. Called from the seat's request_set_selection and
+ * request_set_primary_selection handlers in misc.c. */
+void room_copied_ordinary(void *source, struct wl_signal *destroyed,
+						  uint32_t serial, bool primary);
 
 /* Record that a Recording client made a resource that counts as use of a
  * group. Called from the resource-created listener. Sends the IPC watch
  * line once per group per client. */
 void room_note_resource_created(struct wl_client *client, const char *interface);
 
-/* Send the initial {"rooms":true} and any queued lines to a new watcher.
- * Called from handle_watch_command when the command is "watch rooms". */
+/* Send the initial {"rooms":true} to a new watcher. Called from
+ * handle_watch_command when the command is "watch rooms". The watcher is
+ * registered in ipc.c's ipc_watch_clients list. */
 void room_watch_subscribe(int fd);
-
-/* Remove a watcher fd when it disconnects. Called from
- * ipc_remove_watch_client. */
-void room_watch_unsubscribe(int fd);
 
 /* Push a usage line to all rooms watchers. Called internally. */
 void room_watch_emit(const char *app, const char *instance, const char *used,
