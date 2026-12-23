@@ -660,7 +660,9 @@ void setup(void) {
 	wlr_export_dmabuf_manager_v1_create(server.display);
 	wlr_screencopy_manager_v1_create(server.display);
 	wlr_ext_output_image_capture_source_manager_v1_create(server.display, 1);
-	wlr_data_control_manager_v1_create(server.display);
+	/* S1: custom data control managers with the clipboard read rule,
+	 * in place of wlroots' two. */
+	room_data_control_manager_v1_create(server.display);
 	wlr_data_device_manager_create(server.display);
 	wlr_primary_selection_v1_device_manager_create(server.display);
 	wlr_viewporter_create(server.display);
@@ -669,7 +671,7 @@ void setup(void) {
 	wlr_presentation_create(server.display, server.backend, 2);
 	wlr_subcompositor_create(server.display);
 	wlr_alpha_modifier_v1_create(server.display);
-	wlr_ext_data_control_manager_v1_create(server.display, 1);
+	room_ext_data_control_manager_v1_create(server.display, 1);
 	wlr_fixes_create(server.display, 1);
 
 	wl_signal_init(&server.print_status_signal);
