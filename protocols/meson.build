@@ -21,9 +21,12 @@ wl_protocol_dir + '/staging/cursor-shape/cursor-shape-v1.xml',
 	wl_protocol_dir + '/staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml',
 	wl_protocol_dir + '/staging/ext-workspace/ext-workspace-v1.xml',
 	wl_protocol_dir + '/staging/tearing-control/tearing-control-v1.xml',
+	wl_protocol_dir + '/staging/ext-data-control/ext-data-control-v1.xml',
+	wl_protocol_dir + '/staging/security-context/security-context-v1.xml',
 	'wlr-foreign-toplevel-management-unstable-v1.xml',
 	'wlr-layer-shell-unstable-v1.xml',
 	'wlr-output-power-management-unstable-v1.xml',
+	'wlr-data-control-unstable-v1.xml',
 ]
 wayland_sources = [
 	wayland_scanner_code.process(wayland_xmls),

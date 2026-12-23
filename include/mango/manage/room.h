@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <wayland-server-core.h>
+#include <wlr/types/wlr_data_control_v1.h>
+#include <wlr/types/wlr_ext_data_control_v1.h>
 #include <wlr/types/wlr_security_context_v1.h>
 
 /* S1: room app isolation.
@@ -108,5 +110,16 @@ void room_watch_unsubscribe(int fd);
 /* Push a usage line to all rooms watchers. Called internally. */
 void room_watch_emit(const char *app, const char *instance, const char *used,
 					 bool blocked);
+
+/* Custom data control managers (copies of wlroots' with the clipboard
+ * read rule). Called from setup() in main.c in place of wlroots' two. */
+struct wlr_data_control_manager_v1 *room_data_control_manager_v1_create(
+	struct wl_display *display);
+void room_data_control_device_v1_destroy(
+	struct wlr_data_control_device_v1 *device);
+struct wlr_ext_data_control_manager_v1 *room_ext_data_control_manager_v1_create(
+	struct wl_display *display, uint32_t version);
+void room_ext_data_control_device_v1_destroy(
+	struct wlr_ext_data_control_device_v1 *device);
 
 #endif
