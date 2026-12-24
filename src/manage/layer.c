@@ -496,16 +496,21 @@ void handle_popup_commit(struct wl_listener *listener, void *data) {
 		goto cleanup_popup_commit;
 	}
 
-	/* An xdg_popup lives in its owner's scene tree. Raise that whole tree so
-	 * a popup that overhangs a neighbouring tile is drawn above the
-	 * neighbour's surface and border, not just above its own window. */
+	/* An xdg_popup lives in its owner's scene tree. Raise a tile's whole tree
+	 * so a popup that overhangs a neighbouring tile is drawn above the
+	 * neighbour's surface and border. Never a floating window (every window in
+	 * the traditional layout): a click has already raised it, and a tooltip
+	 * under the pointer must not put it over its own dialogs or over the
+	 * window in front. A popup directly on a window has that window's tree as
+	 * its parent's data, so only a popup's popup raises its parent here. */
 	Client *c = NULL;
 	LayerSurface *l = NULL;
 	int32_t type = toplevel_from_wlr_surface(wlr_popup->base->surface, &c, &l);
-	if (type == XDGShell && c && c->scene)
+	if (type == XDGShell && c && c->scene && !c->isfloating)
 		wlr_scene_node_raise_to_top(&c->scene->node);
 
-	wlr_scene_node_raise_to_top(wlr_popup->parent->data);
+	if (type != XDGShell || !c || wlr_popup->parent != client_surface(c))
+		wlr_scene_node_raise_to_top(wlr_popup->parent->data);
 
 	struct wlr_scene_tree *scene =
 		wlr_scene_xdg_surface_create(wlr_popup->parent->data, wlr_popup->base);
