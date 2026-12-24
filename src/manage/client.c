@@ -5387,12 +5387,9 @@ static void client_raise_transient_children(Client *c) {
 				continue;
 
 			struct wlr_surface *child_surface = client_surface(child);
-			if (child_surface && child_surface->mapped) {
-				if (child->group_bar)
-					wlr_scene_node_raise_to_top(&child->group_bar->scene->node);
-				wlr_scene_node_raise_to_top(&child->scene->node);
-				client_raise_transient_children(child);
-			}
+			/* Gimbal: with its title bar above it, and its own children */
+			if (child_surface && child_surface->mapped)
+				client_raise_group_tree(child);
 		}
 		return;
 	}
@@ -5411,12 +5408,8 @@ static void client_raise_transient_children(Client *c) {
 			continue;
 
 		struct wlr_surface *surface = client_surface(child);
-		if (surface && surface->mapped) {
-			if (child->group_bar)
-				wlr_scene_node_raise_to_top(&child->group_bar->scene->node);
-			wlr_scene_node_raise_to_top(&child->scene->node);
-			client_raise_transient_children(child);
-		}
+		if (surface && surface->mapped)
+			client_raise_group_tree(child);
 	}
 }
 
@@ -5436,18 +5429,42 @@ void client_raise_group_tree(Client *c) {
 	client_raise_transient_children(c);
 }
 
+/* A window's children (dialogs, sign-in and passkey windows) stay above it,
+ * or a click on the parent hides them. Least recently focused first, so the
+ * children keep their own order; each brings its own children along. */
+static void client_raise_children(Client *c, int32_t depth) {
+	Client *it;
+
+	if (depth > 8) /* X11 clients can name each other as parents */
+		return;
+
+	wl_list_for_each_reverse(it, &server.focus_stack, flink) {
+		if (it == c || it->iskilling || !it->scene || !it->mon ||
+			client_group_head(it) == client_group_head(c) ||
+			client_get_parent(it) != c)
+			continue;
+		client_raise_group_tree(it);
+		client_raise_children(it, depth + 1);
+	}
+}
+
 void client_raise_group(Client *c) {
 	if (!c || !c->mon)
 		return;
 
 	client_raise_group_tree(c);
+	for (Client *cur = client_group_head(c); cur; cur = cur->group_next)
+		client_raise_children(cur, 0);
 
 	/* A focus lift can put a neighbour back over a popup that is still
 	 * open (focus changes, tag switches, leaving the overview). Keep the
-	 * popup's client on top; its own internal order is untouched. */
+	 * popup's client on top; its own internal order is untouched. Tiles only:
+	 * they don't overlap, so nothing but the popup shows. A floating window
+	 * (every window in the traditional layout) would cover the one being
+	 * raised, such as a dialog that opens while its parent shows a popup. */
 	Client *it;
 	wl_list_for_each(it, &server.clients, link) {
-		if (it != c && it->mon && !it->mon->isoverview &&
+		if (it != c && it->mon && !it->isfloating && !it->mon->isoverview &&
 			client_has_open_popup(it) &&
 			client_group_head(c) != client_group_head(it))
 			client_raise_group_tree(it);

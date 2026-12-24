@@ -1152,6 +1152,8 @@ void pre_calculate_before_arrange(Monitor *m, bool want_animation,
 	m->visible_fake_tiling_clients = 0;
 	m->hide_clients = 0;
 
+	bool uncovered_sel = false;
+
 	uint32_t tag = get_mon_curtag(m);
 	const Layout *cur_layout = m->pertag->ltidxs[tag];
 	if (layout_uses_tag_ratios(cur_layout))
@@ -1172,6 +1174,7 @@ void pre_calculate_before_arrange(Monitor *m, bool want_animation,
 			ISFULLSCREEN(c) && !c->isoverlay &&
 			!arrange_keeps_maximized(c, m->sel)) {
 			clear_fullscreen_and_maximize_screen_state(c);
+			uncovered_sel = true;
 		}
 
 		if (wsov_hidden_from_arrange(m, c))
@@ -1272,6 +1275,11 @@ void pre_calculate_before_arrange(Monitor *m, bool want_animation,
 			reset_maximizescreen_size(c);
 		}
 	}
+
+	/* Gimbal: leaving fullscreen moves a window to a lower scene layer, on top
+	 * of everything there, the focused window included. */
+	if (uncovered_sel && m->sel)
+		client_raise_group(m->sel);
 
 	reset_size_per_mon(m, total_left_stack_weight, total_right_stack_weight,
 					   total_stack_weight, total_master_weight, master_num,
