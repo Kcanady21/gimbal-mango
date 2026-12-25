@@ -216,8 +216,7 @@ void handle_tablet_tool_set_cursor(struct wl_listener *listener, void *data) {
 void tablet_tool_motion(struct TabletTool *tool, bool change_x, bool change_y,
 						double x, double y, double dx, double dy) {
 	struct wlr_surface *surface = NULL;
-	Client *c = NULL, *w = NULL;
-	LayerSurface *l = NULL;
+	Client *c = NULL;
 	struct Tablet *tablet = tool->tablet;
 	struct TabletPad *tablet_pad;
 	double sx, sy;
@@ -248,15 +247,7 @@ void tablet_tool_motion(struct TabletTool *tool, bool change_x, bool change_y,
 
 	node_at_point(server.cursor->x, server.cursor->y, &surface, &c, NULL, NULL,
 				  &sx, &sy);
-	if (server.cursor_mode == CurPressed && !server.seat->drag &&
-		surface != server.seat->pointer_state.focused_surface &&
-		toplevel_from_wlr_surface(server.seat->pointer_state.focused_surface,
-								  &w, &l) >= 0) {
-		c = w;
-		surface = server.seat->pointer_state.focused_surface;
-		sx = server.cursor->x - (l ? l->scene->node.x : w->geom.x);
-		sy = server.cursor->y - (l ? l->scene->node.y : w->geom.y);
-	}
+	pointer_follow_press(&c, &surface, &sx, &sy);
 
 	if (config.sloppyfocus && c && c->scene && c->scene->node.enabled &&
 		(!c->mon || !is_overcircle_mode(c->mon)) &&
