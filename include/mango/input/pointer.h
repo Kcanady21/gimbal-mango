@@ -80,6 +80,10 @@ void pointer_wsov_handin(void);
 /* Gimbal (O4a): a window move ended. */
 void pointer_drag_ended(void);
 void pointer_drag_bar_target_step_aside(void);
+/* Gimbal: while a button is held off the surface it was pressed on, make that
+ * surface the target again, with the pointer's place on it. */
+void pointer_follow_press(Client **c, struct wlr_surface **surface, double *sx,
+						  double *sy);
 void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
 							double dx, double dy, double dx_unaccel,
 							double dy_unaccel);

@@ -1921,6 +1921,85 @@ static void group_drop_unmaximize(Client *c) {
 	c->need_output_flush = true;
 }
 
+/* The press that is held began on the window's border, where the app was told
+ * a place measured from the border. */
+static bool press_on_border;
+
+/* On its border a window's surface has the pointer too, but node_at_point()
+ * measures from the border there, not from the surface. */
+static bool pointer_on_border(Client *c) {
+	struct wlr_scene_node *node = mango_scene_node_at(
+		&c->scene->node, server.cursor->x, server.cursor->y, NULL, NULL);
+	return node && node->type == WLR_SCENE_NODE_RECT;
+}
+
+/* Where the pointer is on `surface`, of the mapped window `c` or of layer `l`,
+ * also when it has left it. False when the scene cannot tell. */
+static bool pointer_layout_to_surface(struct wlr_surface *surface, Client *c,
+									  LayerSurface *l, double *sx, double *sy) {
+	struct wlr_surface *root = wlr_surface_get_root_surface(surface);
+	struct wlr_scene_tree *tree;
+	double x = server.cursor->x, y = server.cursor->y;
+
+	/* Popups have a tree of their own next to the surface's. */
+	if (l) {
+		tree = root == l->layer_surface->surface ? l->scene : l->popups;
+	} else {
+		tree = root == client_surface(c) ? c->scene_surface : c->scene;
+		/* A window that leaves with its workspace is moved off the screen:
+		 * measure as if it still were in its place. */
+		if (c->animation.tagouting || !c->scene->node.enabled) {
+			x += c->scene->node.x - c->geom.x;
+			y += c->scene->node.y - c->geom.y;
+		}
+	}
+	return mango_scene_layout_to_surface(tree, surface, x, y, sx, sy);
+}
+
+/*
+ * While a button is held, the surface it was pressed on keeps the pointer.
+ * Off that surface, over the window's border, its title bar or anything else,
+ * go on measuring from where the surface really is, so that a drag has no jump
+ * at the edge. That is not c->geom, the frame: the border and the title bar
+ * lie between the two, and an app's own shadow margin reaches outside it. The
+ * frame of an X11 override-redirect window is not even updated after it maps:
+ * Zoom drags its share toolbar by itself, and stale places sent it flying.
+ */
+void pointer_follow_press(Client **c, struct wlr_surface **surface, double *sx,
+						  double *sy) {
+	struct wlr_surface *pressed = server.seat->pointer_state.focused_surface;
+	Client *w = NULL;
+	LayerSurface *l = NULL;
+
+	if (server.cursor_mode != CurPressed || server.seat->drag ||
+		toplevel_from_wlr_surface(pressed, &w, &l) < 0)
+		return;
+
+	/* A press on the border goes on as it began until the pointer is inside
+	 * the window: a small slip must not turn a click there into a drag. */
+	bool on_border = w && *c == w && pointer_on_border(w);
+	if (*c == w && !on_border)
+		press_on_border = false;
+
+	/* On the surface itself the hit test has the answer. */
+	if (*surface == pressed && (!on_border || press_on_border))
+		return;
+
+	/* The unmap handler destroys a window's scene tree and then calls back
+	 * into pointer motion, and the button can stay down long after that: do
+	 * not hand on a window whose scene is stale. Ask the window's own surface:
+	 * its subsurfaces and popups still count as mapped at that moment. */
+	bool gone = w && !client_surface(w)->mapped;
+
+	*c = gone ? NULL : w;
+	*surface = pressed;
+	if (gone || press_on_border ||
+		!pointer_layout_to_surface(pressed, w, l, sx, sy)) {
+		*sx = server.cursor->x - (l ? l->scene->node.x : w->geom.x);
+		*sy = server.cursor->y - (l ? l->scene->node.y : w->geom.y);
+	}
+}
+
 void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
 							double dx, double dy, double dx_unaccel,
 							double dy_unaccel) {
@@ -1959,8 +2038,7 @@ void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
 	}
 
 	double sx = 0, sy = 0, sx_confined, sy_confined;
-	Client *c = NULL, *w = NULL;
-	LayerSurface *l = NULL;
+	Client *c = NULL;
 	MangoBarDecoration *bar = NULL;
 	struct wlr_surface *surface = NULL;
 	bool should_lock = false;
@@ -2087,30 +2165,7 @@ void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
 		}
 	}
 
-	if (server.cursor_mode == CurPressed && !server.seat->drag &&
-		surface != server.seat->pointer_state.focused_surface &&
-		toplevel_from_wlr_surface(server.seat->pointer_state.focused_surface,
-								  &w, &l) >= 0) {
-		c = w;
-		surface = server.seat->pointer_state.focused_surface;
-		if (!l && w && client_is_x11(w) && w->scene_surface &&
-			surface->mapped) {
-			/* X11: measure from where the surface really is. c->geom is
-			 * the frame (border, title bar) and is never updated for an
-			 * override-redirect window after it maps; Zoom drags its share
-			 * toolbar by itself, and stale coordinates sent it flying.
-			 * The surface can already be unmapped here: the unmap handler
-			 * calls back into pointer motion after destroying the client's
-			 * scene tree, so scene_surface is a stale pointer by then. */
-			int32_t ox, oy;
-			wlr_scene_node_coords(&w->scene_surface->node, &ox, &oy);
-			sx = server.cursor->x - ox;
-			sy = server.cursor->y - oy;
-		} else {
-			sx = server.cursor->x - (l ? l->scene->node.x : w->geom.x);
-			sy = server.cursor->y - (l ? l->scene->node.y : w->geom.y);
-		}
-	}
+	pointer_follow_press(&c, &surface, &sx, &sy);
 
 	/* Update drag icon's position */
 	wlr_scene_node_set_position(&server.drag_icon->node,
@@ -2649,6 +2704,8 @@ bool pointer_process_button_press(struct wlr_pointer_button_event *event) {
 		node_at_point(server.cursor->x, server.cursor->y, &surface, NULL, NULL,
 					  &bar, NULL, NULL);
 		if (toplevel_from_wlr_surface(surface, &c, &l) >= 0) {
+			if (server.seat->pointer_state.button_count == 0)
+				press_on_border = c && pointer_on_border(c);
 			if (c && c->scene && c->scene->node.enabled && c->mon &&
 				!c->mon->isoverview && VISIBLEON(c, c->mon) &&
 				(!client_is_unmanaged(c) || client_wants_focus(c)))

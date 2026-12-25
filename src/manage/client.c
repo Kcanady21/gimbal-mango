@@ -2183,13 +2183,12 @@ bool xwayland_scene_buffer_point_accepts_input(struct wlr_scene_buffer *buffer,
 		}
 #endif
 	}
-	if (!wlr_surface_point_accepts_input(scene_surface->surface, surface_x,
-										 surface_y)) {
-		return false;
-	}
+	/* Also when the surface takes no input there:
+	 * mango_scene_layout_to_surface() asks about places off the surface. */
 	*sx = surface_x / consumer_scale;
 	*sy = surface_y / consumer_scale;
-	return true;
+	return wlr_surface_point_accepts_input(scene_surface->surface, surface_x,
+										   surface_y);
 }
 
 void handle_new_xdg_toplevel(struct wl_listener *listener, void *data) {

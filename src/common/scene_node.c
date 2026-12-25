@@ -252,3 +252,48 @@ struct wlr_scene_node *mango_scene_node_at(struct wlr_scene_node *node,
 	}
 	return result;
 }
+
+static struct wlr_scene_buffer *
+scene_find_surface(struct wlr_scene_tree *tree, struct wlr_surface *surface) {
+	struct wlr_scene_node *node;
+	wl_list_for_each(node, &tree->children, link) {
+		struct wlr_scene_buffer *buffer = NULL;
+		if (node->type == WLR_SCENE_NODE_TREE) {
+			buffer =
+				scene_find_surface(wlr_scene_tree_from_node(node), surface);
+		} else if (node->type == WLR_SCENE_NODE_BUFFER) {
+			buffer = wlr_scene_buffer_from_node(node);
+			struct wlr_scene_surface *scene_surface =
+				wlr_scene_surface_try_from_buffer(buffer);
+			if (!scene_surface || scene_surface->surface != surface) {
+				buffer = NULL;
+			}
+		}
+		if (buffer) {
+			return buffer;
+		}
+	}
+	return NULL;
+}
+
+bool mango_scene_layout_to_surface(struct wlr_scene_tree *tree,
+								   struct wlr_surface *surface, double lx,
+								   double ly, double *sx, double *sy) {
+	struct wlr_scene_buffer *buffer = scene_find_surface(tree, surface);
+	int32_t x = 0, y = 0;
+
+	if (!buffer) {
+		return false;
+	}
+
+	wlr_scene_node_coords(&buffer->node, &x, &y);
+	*sx = lx - x;
+	*sy = ly - y;
+	/* The hit test's own step from the buffer to the surface: a clip (client
+	 * side shadows), a scaled window, an X11 window. It says whether the
+	 * surface takes input there too, which does not matter here. */
+	if (buffer->point_accepts_input) {
+		buffer->point_accepts_input(buffer, sx, sy);
+	}
+	return true;
+}
