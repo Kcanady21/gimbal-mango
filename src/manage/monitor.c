@@ -396,6 +396,19 @@ bool blur_layer_on_wallpaper(uint32_t layer) {
 	}
 }
 
+/* Gimbal: the blurred wallpaper is a picture of its own. To redraw it, scenefx
+ * needs everything below it in full, so while it is marked dirty all of that
+ * counts as visible, windows on top or not. Nothing takes that back once it is
+ * redrawn: the wallpaper stays on the list of things to draw, and a fullscreen
+ * window, no longer alone there, isn't handed straight to the monitor until
+ * something raises it (a click does). A shell redraws its wallpaper whenever a
+ * layer on that monitor comes or goes, so any notification did it.
+ * Taking the blur out and putting it back works out anew what is visible. */
+static void monitor_blur_redrawn(Monitor *m) {
+	wlr_scene_node_set_enabled(&m->blur->node, false);
+	wlr_scene_node_set_enabled(&m->blur->node, true);
+}
+
 bool mango_scene_output_commit(struct wlr_scene_output *scene_output,
 							   struct wlr_output_state *state) {
 	struct wlr_output *wlr_output = scene_output->output;
@@ -435,10 +448,15 @@ bool mango_scene_output_commit(struct wlr_scene_output *scene_output,
 	struct wlr_scene_output_state_options opts = {0};
 	if (m->icc_transform && !has_img_desc)
 		opts.color_transform = m->icc_transform;
+	bool blur_was_dirty = m->blur && m->blur->dirty;
 	if (!wlr_scene_output_build_state(scene_output, &frame, &opts)) {
 		wlr_output_state_finish(&frame);
 		return false;
 	}
+	/* Before the frame-done events: a wallpaper that moves would get one here
+	 * and keep itself going below the window that covers it. */
+	if (blur_was_dirty && !m->blur->dirty)
+		monitor_blur_redrawn(m);
 
 	frame.tearing_page_flip = frame_allow_tearing;
 
