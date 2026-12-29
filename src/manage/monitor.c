@@ -404,9 +404,36 @@ bool blur_layer_on_wallpaper(uint32_t layer) {
  * something raises it (a click does). A shell redraws its wallpaper whenever a
  * layer on that monitor comes or goes, so any notification did it.
  * Taking the blur out and putting it back works out anew what is visible. */
-static void monitor_blur_redrawn(Monitor *m) {
+static void monitor_work_out_visible(Monitor *m) {
 	wlr_scene_node_set_enabled(&m->blur->node, false);
 	wlr_scene_node_set_enabled(&m->blur->node, true);
+}
+
+/* Nothing below it shows, which is what a window needs to be handed straight to
+ * its monitor. */
+static bool client_hides_monitor(Client *c) {
+	struct wlr_surface *surface = client_surface(c);
+	pixman_box32_t all = {0, 0, c->mon->m.width, c->mon->m.height};
+
+	return surface &&
+		   pixman_region32_contains_rectangle(&surface->opaque_region, &all) ==
+			   PIXMAN_REGION_IN;
+}
+
+/* While this monitor's blur was dirty, a window raised at the monitor's edge
+ * (its shadow reaches across) made the wallpaper next door count as visible as
+ * well. That matters below a window that hides all of it, and there it costs no
+ * frame to put it right: nothing of the blur shows. Below a see-through one it
+ * would cost one each time. */
+static void monitor_blur_redrawn(Monitor *m) {
+	Client *c;
+
+	monitor_work_out_visible(m);
+	wl_list_for_each(c, &server.clients, link) {
+		if (c->isfullscreen && c->mon && c->mon != m && c->mon->blur &&
+			VISIBLEON(c, c->mon) && client_hides_monitor(c))
+			monitor_work_out_visible(c->mon);
+	}
 }
 
 bool mango_scene_output_commit(struct wlr_scene_output *scene_output,
@@ -449,14 +476,15 @@ bool mango_scene_output_commit(struct wlr_scene_output *scene_output,
 	if (m->icc_transform && !has_img_desc)
 		opts.color_transform = m->icc_transform;
 	bool blur_was_dirty = m->blur && m->blur->dirty;
-	if (!wlr_scene_output_build_state(scene_output, &frame, &opts)) {
-		wlr_output_state_finish(&frame);
-		return false;
-	}
+	bool built = wlr_scene_output_build_state(scene_output, &frame, &opts);
 	/* Before the frame-done events: a wallpaper that moves would get one here
 	 * and keep itself going below the window that covers it. */
 	if (blur_was_dirty && !m->blur->dirty)
 		monitor_blur_redrawn(m);
+	if (!built) {
+		wlr_output_state_finish(&frame);
+		return false;
+	}
 
 	frame.tearing_page_flip = frame_allow_tearing;
 
